@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Regional Diagnosis and Discovery</title>
+    <link
+      rel="stylesheet"
+      href="https://cdn.jsdelivr.net/npm/@stlite/browser@0.85.1/build/stlite.css"
+    />
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module">
+      import { mount } from "https://cdn.jsdelivr.net/npm/@stlite/browser@0.85.1/build/stlite.js";
+
+      mount(
+        {
+          entrypoint: "streamlit_app.py",
+          requirements: ["networkx", "pyvis"],
+          files: {
+            "streamlit_app.py": { url: "./streamlit_app.py" },
+            "components/__init__.py": { url: "./components/__init__.py" },
+            "components/graph_view.py": { url: "./components/graph_view.py" },
+            "components/graph_component.py": {
+              url: "./components/graph_component.py",
+            },
+            "components/graph_component/index.html": {
+              url: "./components/graph_component/index.html",
+            },
+            "utils/__init__.py": { url: "./utils/__init__.py" },
+            "utils/entities.py": { url: "./utils/entities.py" },
+            "utils/graph.py": { url: "./utils/graph.py" },
+            "utils/models.py": { url: "./utils/models.py" },
+            "data/knowledge_graph.json": { url: "./data/knowledge_graph.json" },
+          },
+          streamlitConfig: {
+            "client.toolbarMode": "viewer",
+          },
+        },
+        document.getElementById("root"),
+      );
+    </script>
+  </body>
+</html>
