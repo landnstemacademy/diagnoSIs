@@ -5,6 +5,9 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+import json
+from pathlib import Path
+import re
 from typing import ClassVar, Protocol
 
 from utils.models import (
@@ -36,6 +39,7 @@ class ProviderRegistry:
     """Optional external data sources."""
 
     environmental: EnvironmentalDataProvider | None = None
+    consolidated_health: ConsolidatedHealthDataProvider | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -54,6 +58,107 @@ class EnvironmentalDataProvider(Protocol):
     def fetch_for(
         self, entity: Entity, context: FetchContext
     ) -> FetchResult[EnvironmentalObservation]: ...
+
+
+class ConsolidatedHealthDataProvider:
+    """Reads normalized public-health records from the bundled JSON dataset."""
+
+    def __init__(self, data_path: Path | str | None = None) -> None:
+        if data_path is None:
+            data_path = Path(__file__).resolve().parents[1] / "consolidated_health_data.json"
+        self.data_path = Path(data_path)
+        self._records: tuple[dict[str, object], ...] | None = None
+
+    def _load_records(self) -> tuple[dict[str, object], ...]:
+        if self._records is None:
+            try:
+                raw = json.loads(self.data_path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError) as exc:
+                raise FileNotFoundError(
+                    f"Could not load consolidated health data from {self.data_path}: {exc}"
+                ) from exc
+            records = raw.get("records") if isinstance(raw, dict) else None
+            if not isinstance(records, list):
+                raise ValueError("Consolidated health data must contain a records list")
+            self._records = tuple(
+                record for record in records if isinstance(record, dict)
+            )
+        return self._records
+
+    def fetch_for(
+        self,
+        entity: Entity,
+        context: FetchContext,
+        fields: tuple[str, ...] = ("measure", "category", "extra"),
+    ) -> FetchResult[object]:
+        try:
+            records = self._load_records()
+        except (FileNotFoundError, ValueError) as exc:
+            return FetchResult.unavailable(str(exc), "consolidated_health_data.json")
+
+        names = (entity.name, *entity.aliases)
+        normalized_names = tuple(_normalize_text(name) for name in names if name)
+        matches: list[dict[str, object]] = []
+
+        for record in records:
+            if context.region:
+                state = _normalize_text(str(record.get("state", "")))
+                if state and state != _normalize_text(context.region):
+                    continue
+
+            searchable = " ".join(
+                str(record.get(field, "")) for field in fields if record.get(field)
+            )
+            searchable = _normalize_text(searchable)
+            if any(
+                name and _text_matches(name, searchable)
+                for name in normalized_names
+            ):
+                matches.append(dict(record))
+
+        if not matches:
+            return FetchResult(
+                FetchStatus.EMPTY,
+                "consolidated_health_data.json",
+                (),
+                f"No consolidated health records matched {entity.name}.",
+            )
+        return FetchResult(
+            FetchStatus.OK,
+            "consolidated_health_data.json",
+            tuple(matches),
+        )
+
+
+def _normalize_text(value: str) -> str:
+    return re.sub(r"\s+", " ", re.sub(r"[^a-z0-9]+", " ", value.lower())).strip()
+
+
+def _text_matches(name: str, text: str) -> bool:
+    if not name or not text:
+        return False
+    if name == text:
+        return True
+    if len(name) >= 4:
+        return name in text or text in name
+    return False
+
+
+_DEFAULT_CONSOLIDATED_PROVIDER = ConsolidatedHealthDataProvider()
+
+
+def _fetch_consolidated(
+    entity: Entity,
+    context: FetchContext,
+    fields: tuple[str, ...] = ("measure", "category", "extra"),
+) -> FetchResult[object]:
+    provider = context.providers.consolidated_health
+    if provider is None:
+        provider = _DEFAULT_CONSOLIDATED_PROVIDER
+    try:
+        return provider.fetch_for(entity, context, fields)
+    except TypeError:
+        return provider.fetch_for(entity, context)
 
 
 @dataclass(frozen=True, slots=True)
@@ -82,7 +187,9 @@ class ConditionEntity(Entity):
     node_shape = NodeShape.DOT
 
     def fetch(self, context: FetchContext) -> FetchResult[object]:
-        return FetchResult.unavailable("No condition data provider is configured yet.")
+        return _fetch_consolidated(
+            self, context, ("measure", "category", "extra")
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -122,7 +229,9 @@ class OrganismEntity(Entity):
     node_shape = NodeShape.TRIANGLE
 
     def fetch(self, context: FetchContext) -> FetchResult[object]:
-        return FetchResult.unavailable("No organism data provider is configured yet.")
+        return _fetch_consolidated(
+            self, context, ("measure", "category", "extra")
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -142,8 +251,8 @@ class EnvironmentalFactorEntity(Entity):
     node_shape = NodeShape.ELLIPSE
 
     def fetch(self, context: FetchContext) -> FetchResult[object]:
-        return FetchResult.unavailable(
-            "No environmental factor data provider is configured yet."
+        return _fetch_consolidated(
+            self, context, ("measure", "category", "extra")
         )
 
 
@@ -154,8 +263,8 @@ class ExposureSourceEntity(Entity):
     node_shape = NodeShape.STAR
 
     def fetch(self, context: FetchContext) -> FetchResult[object]:
-        return FetchResult.unavailable(
-            "No exposure source data provider is configured yet."
+        return _fetch_consolidated(
+            self, context, ("measure", "category", "extra")
         )
 
 
@@ -166,7 +275,7 @@ class RegionEntity(Entity):
     node_shape = NodeShape.SQUARE
 
     def fetch(self, context: FetchContext) -> FetchResult[object]:
-        return FetchResult.unavailable("No region data provider is configured yet.")
+        return _fetch_consolidated(self, context, ("state",))
 
 
 @dataclass(frozen=True, slots=True)
@@ -176,7 +285,9 @@ class SymptomEntity(Entity):
     node_shape = NodeShape.DOT
 
     def fetch(self, context: FetchContext) -> FetchResult[object]:
-        return FetchResult.unavailable("No symptom data provider is configured yet.")
+        return _fetch_consolidated(
+            self, context, ("measure", "category", "extra")
+        )
 
 
 ENTITY_CLASSES: Mapping[EntityType, type[Entity]] = {
