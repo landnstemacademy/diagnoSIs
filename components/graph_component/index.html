@@ -1,0 +1,84 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        padding: 0;
+        overflow: hidden;
+        background: #ffffff;
+      }
+
+      iframe {
+        display: block;
+        width: 100%;
+        border: 0;
+        background: #ffffff;
+      }
+    </style>
+  </head>
+  <body>
+    <iframe id="graph"></iframe>
+    <script>
+      const graphFrame = document.getElementById("graph");
+      let renderedHtml = null;
+      const bridge = {
+        ready() {
+          window.parent.postMessage(
+            {
+              isStreamlitMessage: true,
+              type: "streamlit:componentReady",
+              apiVersion: 1,
+            },
+            "*",
+          );
+        },
+        height(height) {
+          window.parent.postMessage(
+            {
+              isStreamlitMessage: true,
+              type: "streamlit:setFrameHeight",
+              height,
+            },
+            "*",
+          );
+        },
+        value(value) {
+          window.parent.postMessage(
+            {
+              isStreamlitMessage: true,
+              type: "streamlit:setComponentValue",
+              value,
+              dataType: "json",
+            },
+            "*",
+          );
+        },
+      };
+
+      window.addEventListener("message", (event) => {
+        const data = event.data || {};
+        if (data.type === "streamlit:render") {
+          const args = data.args || {};
+          const height = Number(args.height || 660);
+          const html = String(args.html || "");
+          graphFrame.style.height = `${height}px`;
+          if (html !== renderedHtml) {
+            renderedHtml = html;
+            graphFrame.srcdoc = html;
+          }
+          bridge.height(height);
+        } else if (data.type === "graph:edge-click" && data.edgeId) {
+          bridge.value({
+            edgeId: String(data.edgeId),
+            clickedAt: Date.now(),
+          });
+        }
+      });
+
+      bridge.ready();
+    </script>
+  </body>
+</html>
