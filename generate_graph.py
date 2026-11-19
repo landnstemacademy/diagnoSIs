@@ -80,6 +80,11 @@ Rules:
 def _parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
+        "--local",
+        action="store_true",
+        help="Generate the graph from the bundled consolidated public-health data.",
+    )
+    parser.add_argument(
         "topic",
         nargs="?",
         default=DEFAULT_TOPIC,
@@ -155,8 +160,156 @@ def generate_graph(topic: str, model: str, output: Path) -> None:
     print(f"Wrote {len(graph.nodes)} nodes and {len(graph.edges)} edges to {output}")
 
 
+def generate_local_graph(output: Path) -> None:
+    """Creates a graph from the bundled consolidated public-health dataset."""
+    data_path = Path(__file__).with_name("consolidated_health_data.json")
+    try:
+        data = json.loads(data_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as error:
+        raise SystemExit(f"Could not load bundled health data: {error}") from error
+
+    records = data.get("records") if isinstance(data, dict) else None
+    if not isinstance(records, list):
+        raise SystemExit("Bundled health data must contain a records list.")
+
+    # Prefer widely represented, distinct measures so the graph is useful
+    # without overwhelming the dashboard.
+    counts: dict[str, int] = {}
+    examples: dict[str, dict[str, object]] = {}
+    for record in records:
+        if not isinstance(record, dict):
+            continue
+        measure = record.get("measure")
+        state = record.get("state")
+        if isinstance(measure, str) and measure and isinstance(state, str) and state:
+            counts[measure] = counts.get(measure, 0) + 1
+            examples.setdefault(measure, record)
+
+    measures = [
+        measure
+        for measure, _ in sorted(counts.items(), key=lambda item: (-item[1], item[0]))
+        if counts[measure] >= 100
+    ][:12]
+    if not measures:
+        raise SystemExit("Bundled health data contains no usable measures.")
+
+    nodes: list[dict[str, object]] = []
+    for index, measure in enumerate(measures, start=1):
+        category = str(examples[measure].get("category") or "Health measure")
+        entity_type = (
+            "organism"
+            if "sars-cov-2" in measure.lower()
+            or "covid" in measure.lower()
+            or "influenza" in measure.lower()
+            or "rsv" in measure.lower()
+            else "condition"
+        )
+        nodes.append(
+            {
+                "id": f"measure_{index}",
+                "name": measure,
+                "entity_type": entity_type,
+                "aliases": [],
+                "description": f"Bundled public-health measure; category: {category}.",
+            }
+        )
+
+    state_counts: dict[str, int] = {}
+    for record in records:
+        if isinstance(record, dict) and isinstance(record.get("state"), str):
+            state = record["state"]
+            state_counts[state] = state_counts.get(state, 0) + 1
+    states = [
+        state
+        for state, _ in sorted(state_counts.items(), key=lambda item: (-item[1], item[0]))
+        if state not in ("United States", "")
+    ][:5]
+
+    for index, state in enumerate(states, start=1):
+        nodes.append(
+            {
+                "id": f"region_{index}",
+                "name": state,
+                "entity_type": "region",
+                "aliases": [],
+                "description": "Region represented in the bundled public-health data.",
+            }
+        )
+
+    edges: list[dict[str, object]] = []
+    edge_number = 1
+    source_catalog = {
+        source.get("name"): source
+        for source in data.get("sources", [])
+        if isinstance(source, dict) and isinstance(source.get("name"), str)
+    }
+    for measure_index, measure in enumerate(measures, start=1):
+        measure_records = [
+            record
+            for record in records
+            if isinstance(record, dict) and record.get("measure") == measure
+        ]
+        for region_index, state in enumerate(states, start=1):
+            matching = [
+                record
+                for record in measure_records
+                if record.get("state") == state
+            ]
+            if not matching:
+                continue
+            record = matching[0]
+            source_name = str(record.get("source") or "")
+            source = source_catalog.get(source_name, {})
+            edges.append(
+                {
+                    "id": f"edge_{edge_number}",
+                    "source": f"measure_{measure_index}",
+                    "target": f"region_{region_index}",
+                    "relationship": "reported_in",
+                    "evidence_state": "limited",
+                    "summary": (
+                        f"{measure} has a bundled record for {state}; "
+                        "this describes surveillance or reporting, not causation."
+                    ),
+                    "source_title": source_name or None,
+                    "source_url": source.get("endpoint") if isinstance(source, dict) else None,
+                    "source_citation": str(record.get("date") or "") or None,
+                    "supporting_text": None,
+                    "study_type": "Public health surveillance",
+                    "population": str(record.get("extra") or "") or None,
+                    "region": state,
+                    "time_period": str(record.get("date") or "") or None,
+                    "exposure_route": None,
+                    "result_direction": None,
+                    "limitations": (
+                        "Reporting coverage and measure definitions vary by source."
+                    ),
+                    "reviewer": None,
+                    "review_date": None,
+                    "review_notes": "Generated locally from consolidated_health_data.json.",
+                }
+            )
+            edge_number += 1
+
+    raw = {
+        "title": "Consolidated U.S. Public Health Data",
+        "description": "Selected health measures and regions from the bundled public-health dataset.",
+        "generated_at": datetime.now(UTC).isoformat(),
+        "model": "bundled-dataset",
+        "nodes": nodes,
+        "edges": edges,
+    }
+    graph = parse_knowledge_graph(raw)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    output.write_text(json.dumps(raw, indent=2), encoding="utf-8")
+    print(f"Wrote {len(graph.nodes)} nodes and {len(graph.edges)} edges to {output}")
+
+
 def main() -> None:
     args = _parse_args()
+    if args.local:
+        generate_local_graph(args.output)
+        return
     generate_graph(args.topic, args.model, args.output)
 
 

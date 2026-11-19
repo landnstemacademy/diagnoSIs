@@ -7,12 +7,13 @@ from pathlib import Path
 
 import networkx as nx
 
-from utils.entities import Entity, entity_from_record
+from utils.entities import Entity, FetchContext, entity_from_record
 from utils.models import (
     ClaimFilters,
     EdgeId,
     EntityType,
     EvidenceState,
+    FetchStatus,
     GraphEdgeRecord,
     GraphNodeRecord,
     KnowledgeGraphData,
@@ -37,6 +38,11 @@ class GraphNode:
     color: str
     shape: NodeShape
     size: int
+    fetch_status: FetchStatus
+    fetch_source: str
+    fetch_record_count: int
+    fetch_message: str | None
+    fetch_records: tuple[object, ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -113,8 +119,11 @@ class KnowledgeGraphService:
 
     @staticmethod
     def build_view(
-        data: KnowledgeGraphData, edges: tuple[GraphEdgeRecord, ...]
+        data: KnowledgeGraphData,
+        edges: tuple[GraphEdgeRecord, ...],
+        context: FetchContext | None = None,
     ) -> GraphView:
+        fetch_context = context or FetchContext()
         node_map = {node.id: entity_from_record(node) for node in data.nodes}
         graph = nx.MultiDiGraph()
         for edge in edges:
@@ -133,6 +142,7 @@ class KnowledgeGraphService:
         nodes: dict[NodeId, GraphNode] = {}
         for node_id, node_data in graph.nodes(data=True):
             entity = node_data["entity"]
+            fetch = entity.fetch(fetch_context)
             nodes[node_id] = GraphNode(
                 id=entity.id,
                 label=entity.name,
@@ -140,6 +150,11 @@ class KnowledgeGraphService:
                 color=entity.node_color,
                 shape=entity.node_shape,
                 size=12 + min(degrees[node_id] * 3, 18),
+                fetch_status=fetch.status,
+                fetch_source=fetch.source,
+                fetch_record_count=len(fetch.records),
+                fetch_message=fetch.message,
+                fetch_records=fetch.records,
             )
 
         view_edges = tuple(
