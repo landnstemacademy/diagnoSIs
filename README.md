@@ -8,6 +8,12 @@ AI TN Challenge 26/27
 uv run streamlit run streamlit_app.py
 ```
 
+To replace the graph from the bundled consolidated public-health data:
+
+```shell
+uv run python generate_graph.py --local
+```
+
 ## GitHub Pages demo
 
 The `main` branch deploys the bundled knowledge-graph demo to GitHub Pages through [stlite](https://stlite.net/).

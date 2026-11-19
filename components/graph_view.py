@@ -1,11 +1,14 @@
 """Draws the evidence graph, filters, and source details."""
 
+from collections.abc import Mapping
+from dataclasses import asdict, is_dataclass
+
 import streamlit as st
 from pyvis.network import Network
 
 from components.graph_component import graph_component
-from utils.graph import GraphEdge, GraphView, KnowledgeGraphService
-from utils.models import ClaimFilters, EdgeId, EvidenceState
+from utils.graph import GraphEdge, GraphNode, GraphView, KnowledgeGraphService
+from utils.models import ClaimFilters, EdgeId, EvidenceState, FetchStatus
 
 GRAPH_OPTIONS = """
 {
@@ -76,6 +79,24 @@ def _edge_label(edge: GraphEdge) -> str:
     )
 
 
+def _fetch_label(status: FetchStatus) -> str:
+    return {
+        FetchStatus.OK: "Fetched data available",
+        FetchStatus.EMPTY: "Fetched data empty",
+        FetchStatus.UNAVAILABLE: "Fetch unavailable",
+    }[status]
+
+
+def _node_tooltip(node: GraphNode) -> str:
+    tooltip = f"{node.label} ({node.entity_type.label})"
+    tooltip += f". {_fetch_label(node.fetch_status)}"
+    if node.fetch_status == FetchStatus.OK:
+        tooltip += f": {node.fetch_record_count} record(s)"
+    elif node.fetch_message:
+        tooltip += f": {node.fetch_message}"
+    return tooltip
+
+
 def _build_network(view: GraphView) -> str:
     net = Network(
         height="640px",
@@ -91,7 +112,7 @@ def _build_network(view: GraphView) -> str:
         net.add_node(
             node.id,
             label=node.label,
-            title=f"{node.label} ({node.entity_type.label})",
+            title=_node_tooltip(node),
             color=node.color,
             shape=node.shape.value,
             size=node.size,
@@ -125,7 +146,43 @@ def _show_legend() -> None:
     st.markdown(" &nbsp;&nbsp; ".join(items), unsafe_allow_html=True)
 
 
-def _show_edge(edge: GraphEdge) -> None:
+def _record_summary(record: object) -> dict[str, object]:
+    if isinstance(record, Mapping):
+        return dict(record)
+    if is_dataclass(record) and not isinstance(record, type):
+        return asdict(record)
+    return {"value": str(record)}
+
+
+def _show_node_fetch(node: GraphNode) -> None:
+    status_text = _fetch_label(node.fetch_status)
+    if node.fetch_status == FetchStatus.OK:
+        st.caption(
+            f"{status_text}: {node.fetch_record_count} record(s) "
+            f"from `{node.fetch_source}`"
+        )
+        for record in node.fetch_records[:3]:
+            summary = _record_summary(record)
+            fields = [
+                f"**{key.replace('_', ' ').title()}:** {value}"
+                for key, value in summary.items()
+                if value not in (None, "", [], ())
+            ]
+            if fields:
+                st.caption(" · ".join(fields))
+        if node.fetch_record_count > 3:
+            st.caption(f"+ {node.fetch_record_count - 3} more record(s)")
+    elif node.fetch_status == FetchStatus.EMPTY:
+        st.caption(f"{status_text} from `{node.fetch_source}`")
+        if node.fetch_message:
+            st.caption(node.fetch_message)
+    else:
+        st.caption(f"{status_text} from `{node.fetch_source}`")
+        if node.fetch_message:
+            st.caption(node.fetch_message)
+
+
+def _show_edge(edge: GraphEdge, nodes: tuple[GraphNode, ...]) -> None:
     state = edge.state
     record = edge.record
     st.markdown(
@@ -179,6 +236,13 @@ def _show_edge(edge: GraphEdge) -> None:
         )
     if record.review_notes:
         st.caption(record.review_notes)
+
+    with st.expander("Fetched entity data", expanded=False):
+        node_map = {node.id: node for node in nodes}
+        st.markdown(f"**{edge.source.name}**")
+        _show_node_fetch(node_map[edge.source.id])
+        st.markdown(f"**{edge.target.name}**")
+        _show_node_fetch(node_map[edge.target.id])
 
 
 def render_knowledge_graph(service: KnowledgeGraphService) -> None:
@@ -274,4 +338,7 @@ def render_knowledge_graph(service: KnowledgeGraphService) -> None:
             label_visibility="collapsed",
             key="selected_edge",
         )
-        _show_edge(next(edge for edge in view.edges if edge.record.id == selected_id))
+        _show_edge(
+            next(edge for edge in view.edges if edge.record.id == selected_id),
+            view.nodes,
+        )
