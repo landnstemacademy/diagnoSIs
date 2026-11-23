@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
+import json
+import re
 from abc import ABC, abstractmethod
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-import json
 from pathlib import Path
-import re
 from typing import ClassVar, Protocol
 
 from utils.models import (
@@ -34,19 +34,41 @@ class FetchResult[RecordT]:
         return cls(FetchStatus.UNAVAILABLE, source, (), message)
 
 
+class LiteratureDataProvider(Protocol):
+    """Scientific literature query provider."""
+
+    def fetch_for_entity(
+        self, entity_name: str, exposure: str = ""
+    ) -> tuple[dict[str, object], ...]: ...
+
+
 @dataclass(frozen=True, slots=True)
 class ProviderRegistry:
-    """Optional external data sources."""
+    """External data sources."""
 
     environmental: EnvironmentalDataProvider | None = None
     consolidated_health: ConsolidatedHealthDataProvider | None = None
+    literature: LiteratureDataProvider | None = None
+
+
+def create_default_registry() -> ProviderRegistry:
+    from utils.providers import (
+        LiveEnvironmentalDataProvider,
+        LiveLiteratureDataProvider,
+    )
+
+    return ProviderRegistry(
+        environmental=LiveEnvironmentalDataProvider(),
+        consolidated_health=_DEFAULT_CONSOLIDATED_PROVIDER,
+        literature=LiveLiteratureDataProvider(),
+    )
 
 
 @dataclass(frozen=True, slots=True)
 class FetchContext:
     """Inputs and providers available while fetching entity data."""
 
-    providers: ProviderRegistry = field(default_factory=ProviderRegistry)
+    providers: ProviderRegistry = field(default_factory=create_default_registry)
     region: str | None = None
     start_date: str | None = None
     end_date: str | None = None
@@ -241,7 +263,12 @@ class MechanismEntity(Entity):
     node_shape = NodeShape.BOX
 
     def fetch(self, context: FetchContext) -> FetchResult[object]:
-        return FetchResult.unavailable("No mechanism data provider is configured yet.")
+        provider = context.providers.literature
+        if provider:
+            records = provider.fetch_for_entity(self.name)
+            if records:
+                return FetchResult(FetchStatus.OK, "Europe PMC", records)
+        return FetchResult.unavailable("No mechanism literature found.")
 
 
 @dataclass(frozen=True, slots=True)
