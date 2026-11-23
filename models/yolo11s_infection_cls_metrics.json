@@ -1,0 +1,23 @@
+{
+  "model": "yolo11s_infection_cls.pt",
+  "base": "yolo11s-cls.pt",
+  "classes": {
+    "0": "cellulitis_impetigo",
+    "1": "chickenpox",
+    "2": "cutaneous_larva_migrans",
+    "3": "herpes_hpv",
+    "4": "nail_fungus",
+    "5": "shingles",
+    "6": "tinea_ringworm",
+    "7": "warts_molluscum"
+  },
+  "test_top1": 0.8176,
+  "test_top5": 0.9966,
+  "train_args": {
+    "epochs": 40,
+    "imgsz": 224,
+    "batch": 64,
+    "patience": 10,
+    "device": "mps"
+  }
+}
