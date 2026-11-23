@@ -1974,6 +1974,7 @@ dependencies = [
     { name = "python-dotenv" },
     { name = "pyvis" },
     { name = "streamlit" },
+    { name = "ultralytics" },
 ]
 
 [package.dev-dependencies]
@@ -1983,7 +1984,6 @@ dev = [
 train = [
     { name = "huggingface-hub" },
     { name = "pyarrow" },
-    { name = "ultralytics" },
 ]
 
 [package.metadata]
@@ -1993,6 +1993,7 @@ requires-dist = [
     { name = "python-dotenv", specifier = ">=1.2.4" },
     { name = "pyvis", specifier = ">=0.3.2" },
     { name = "streamlit", specifier = ">=1.67.0" },
+    { name = "ultralytics", specifier = ">=8.4.217" },
 ]
 
 [package.metadata.requires-dev]
@@ -2000,7 +2001,6 @@ dev = [{ name = "ruff", specifier = ">=0.17.5" }]
 train = [
     { name = "huggingface-hub", specifier = ">=2.4.0" },
     { name = "pyarrow", specifier = ">=26.0.1" },
-    { name = "ultralytics", specifier = ">=8.4.217" },
 ]
 
 [[package]]

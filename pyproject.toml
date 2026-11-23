@@ -10,6 +10,7 @@ dependencies = [
     "python-dotenv>=1.2.4",
     "pyvis>=0.3.2",
     "streamlit>=1.67.0",
+    "ultralytics>=8.4.217",
 ]
 
 [dependency-groups]
@@ -19,5 +20,4 @@ dev = [
 train = [
     "huggingface-hub>=2.4.0",
     "pyarrow>=26.0.1",
-    "ultralytics>=8.4.217",
 ]
