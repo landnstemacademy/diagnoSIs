@@ -3,6 +3,7 @@
 import streamlit as st
 
 from components.graph_view import render_knowledge_graph
+from components.photo_panel import render_photo_panel
 from components.map_view import render_map_overlay
 from utils.api.cdc import CDCSocrataClient
 from utils.api.epa import EPAEnvirofactsClient
