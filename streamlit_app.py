@@ -27,7 +27,7 @@ st.caption(
 # Public API live integration badges
 st.markdown(
     """
-    <div style="display: flex; gap: 18px; font-size: 13px; background: #f8fafc; padding: 8px 14px; border-radius: 6px; border: 1px solid #e2e8f0; margin-bottom: 12px;">
+    <div style="display: flex; gap: 18px; font-size: 13px; padding: 8px 14px; border-radius: 6px; border: 1px solid #e2e8f0; margin-bottom: 12px;">
         <span><b style="color: #16a34a;">●</b> EPA Envirofacts TRI: <i>Connected</i></span>
         <span><b style="color: #16a34a;">●</b> CDC Socrata Open Data: <i>Connected</i></span>
         <span><b style="color: #16a34a;">●</b> Europe PMC Literature: <i>Connected</i></span>
