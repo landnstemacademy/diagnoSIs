@@ -25,6 +25,12 @@ uv run --group train python training/train_infection_cls.py
 The GitHub Pages demo runs in the browser and can't load the model, so it shows
 "classification unavailable" there.
 
+To replace the graph from the bundled consolidated public-health data:
+
+```shell
+uv run python generate_graph.py --local
+```
+
 ## GitHub Pages demo
 
 The `main` branch deploys the bundled knowledge-graph demo to GitHub Pages through [stlite](https://stlite.net/).

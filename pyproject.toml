@@ -17,7 +17,11 @@ dependencies = [
 dev = [
     "ruff>=0.17.5",
 ]
+
 train = [
     "huggingface-hub>=2.4.0",
     "pyarrow>=26.0.1",
 ]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
