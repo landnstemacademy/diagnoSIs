@@ -3,8 +3,8 @@
 import streamlit as st
 
 from components.graph_view import render_knowledge_graph
-from components.photo_panel import render_photo_panel
 from components.map_view import render_map_overlay
+from components.photo_panel import render_photo_panel
 from utils.api.cdc import CDCSocrataClient
 from utils.api.epa import EPAEnvirofactsClient
 from utils.api.europe_pmc import EuropePMCClient
@@ -39,13 +39,17 @@ st.markdown(
 
 service = KnowledgeGraphService()
 
-tab_map, tab_graph, tab_api = st.tabs(
+tab_photo, tab_map, tab_graph, tab_api = st.tabs(
     [
+        "📸 Step 1 · Photo Analysis & Intake",
         "🗺️ US Map Knowledge Graph Overlay",
         "🕸️ Interactive Network Graph",
         "🌐 Live Public API Explorer",
     ]
 )
+
+with tab_photo:
+    render_photo_panel()
 
 with tab_map:
     render_map_overlay(service, default_region="Tennessee")

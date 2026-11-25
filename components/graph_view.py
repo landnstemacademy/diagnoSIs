@@ -270,7 +270,14 @@ def render_knowledge_graph(service: KnowledgeGraphService) -> None:
     available_types = service.available_entity_types(data)
 
     st.sidebar.header("Graph filters")
-    search = st.sidebar.text_input("Search names or passages", "")
+    search_default = st.session_state.pop("graph_search_query", None)
+    if search_default is not None:
+        st.session_state["graph_search_input"] = search_default
+    search = st.sidebar.text_input(
+        "Search names or passages",
+        value=st.session_state.get("graph_search_input", ""),
+        key="graph_search_input",
+    )
     states = st.sidebar.multiselect(
         "Evidence state",
         options=available_states,

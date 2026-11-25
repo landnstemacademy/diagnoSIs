@@ -19,7 +19,6 @@ import sys
 from pathlib import Path
 
 import torch
-
 from ultralytics import YOLO
 
 HERE = Path(__file__).resolve().parent

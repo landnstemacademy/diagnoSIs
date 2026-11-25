@@ -93,12 +93,16 @@ def model_version() -> str:
     try:
         metrics = json.loads(METRICS_PATH.read_text())
         return f"{MODEL_PATH.stem} (test top-1 {metrics['test_top1']:.1%})"
-    except OSError, KeyError, ValueError:
+    except (OSError, KeyError, ValueError):
         return MODEL_PATH.stem
 
 
 @lru_cache(maxsize=1)
 def _load_model():
+    import os
+
+    # macOS sandbox blocks writes to standard Application Support directory.
+    os.environ.setdefault("YOLO_CONFIG_DIR", "/tmp/Ultralytics")
     from ultralytics import YOLO
 
     return YOLO(str(MODEL_PATH), task="classify")
