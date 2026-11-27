@@ -99,7 +99,7 @@ def _node_tooltip(node: GraphNode) -> str:
 
 def _build_network(view: GraphView) -> str:
     net = Network(
-        height="640px",
+        height="480px",
         width="100%",
         directed=True,
         bgcolor="#ffffff",
@@ -269,27 +269,29 @@ def render_knowledge_graph(service: KnowledgeGraphService) -> None:
     available_states = service.available_states(data)
     available_types = service.available_entity_types(data)
 
-    st.sidebar.header("Graph filters")
     search_default = st.session_state.pop("graph_search_query", None)
     if search_default is not None:
         st.session_state["graph_search_input"] = search_default
-    search = st.sidebar.text_input(
-        "Search names or passages",
-        value=st.session_state.get("graph_search_input", ""),
-        key="graph_search_input",
-    )
-    states = st.sidebar.multiselect(
-        "Evidence state",
-        options=available_states,
-        default=available_states,
-        format_func=lambda state: state.label,
-    )
-    entity_types = st.sidebar.multiselect(
-        "Entity type",
-        options=available_types,
-        default=available_types,
-        format_func=lambda entity_type: entity_type.label,
-    )
+    with st.expander("Graph filters", expanded=False):
+        search = st.text_input(
+            "Search names or passages",
+            value=st.session_state.get("graph_search_input", ""),
+            key="graph_search_input",
+        )
+        states = st.multiselect(
+            "Evidence state",
+            options=available_states,
+            default=available_states,
+            format_func=lambda state: state.label,
+            key="graph_evidence_states",
+        )
+        entity_types = st.multiselect(
+            "Entity type",
+            options=available_types,
+            default=available_types,
+            format_func=lambda entity_type: entity_type.label,
+            key="graph_entity_types",
+        )
 
     filters = ClaimFilters(
         evidence_states=frozenset(states),
@@ -298,7 +300,7 @@ def render_knowledge_graph(service: KnowledgeGraphService) -> None:
     )
     filtered = service.filter_edges(data, filters)
     if not filtered:
-        st.subheader("Knowledge graph")
+        st.subheader("Evidence network")
         st.caption(
             "Nodes are conditions, organisms, chemicals, and other study terms. "
             "Solid lines are reviewed evidence; dashed lines are hypotheses."
@@ -307,24 +309,18 @@ def render_knowledge_graph(service: KnowledgeGraphService) -> None:
         return
 
     view = service.build_view(data, filtered)
-    graph_column, inspector_column = st.columns([2.15, 1], gap="large")
-
-    with graph_column:
-        st.subheader("Knowledge graph")
-        st.caption(
-            "Nodes are conditions, organisms, chemicals, and other study terms. "
-            "Solid lines are reviewed evidence; dashed lines are hypotheses."
-        )
-        st.caption(
-            f"{len(view.edges)} connections · {len(view.nodes)} entities. "
-            "Click a connection to inspect it on the right."
-        )
-        _show_legend()
-        click = graph_component(
-            _build_network(view),
-            height=660,
-            key="knowledge_graph",
-        )
+    st.subheader("Evidence network")
+    st.caption(
+        f"{len(view.edges)} connections · {len(view.nodes)} entities. "
+        "Solid lines are reviewed evidence; dashed lines are hypotheses. "
+        "Select a connection below to inspect its source."
+    )
+    _show_legend()
+    click = graph_component(
+        _build_network(view),
+        height=500,
+        key="knowledge_graph",
+    )
 
     if click and click.get("clickedAt") != st.session_state.get("last_graph_click"):
         st.session_state["last_graph_click"] = click.get("clickedAt")
@@ -332,8 +328,7 @@ def render_knowledge_graph(service: KnowledgeGraphService) -> None:
         if isinstance(clicked_edge, str):
             st.session_state["selected_edge"] = clicked_edge
 
-    with inspector_column, st.container(border=True):
-        st.subheader("Inspect a connection")
+    with st.expander("Inspect a connection", expanded=False):
         labels = {edge.record.id: _edge_label(edge) for edge in view.edges}
         edge_ids = list(labels)
         if st.session_state.get("selected_edge") not in edge_ids:

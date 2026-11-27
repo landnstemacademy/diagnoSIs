@@ -31,7 +31,6 @@ def render_map_overlay(
             white-space: pre-wrap !important;
             overflow-wrap: anywhere !important;
             word-break: break-word !important;
-            box-shadow: 0 4px 12px rgba(0, 0, 0, 0.3) !important;
             border-radius: 6px !important;
             line-height: 1.35 !important;
             pointer-events: none !important;
@@ -41,11 +40,8 @@ def render_map_overlay(
         unsafe_allow_html=True,
     )
 
-    st.subheader("Geospatial Knowledge Graph & Public API Overlay")
-    st.caption(
-        "Interactive geospatial projection of scientific knowledge graph entities and "
-        "live observations from EPA Envirofacts, National Weather Service, and CDC."
-    )
+    st.subheader("3D evidence map")
+    st.caption("Explore regional evidence and optional live environmental layers.")
 
     data = service.load()
     available_regions = sorted(
@@ -70,11 +66,12 @@ def render_map_overlay(
     with col3:
         st.metric("Spatial Relationship Arcs", len(geo_data["arcs"]))
 
-    with st.expander("🗺️ Map Layer & Display Controls", expanded=True):
+    with st.expander(":material/map: Map layers", expanded=False):
+        st.caption("Live EPA and weather overlays are opt-in.")
         lcol1, lcol2, lcol3, lcol4 = st.columns(4)
         show_nodes = lcol1.checkbox("Graph Nodes", value=True)
         show_arcs = lcol2.checkbox("Relationship Arcs", value=True)
-        show_epa = lcol3.checkbox("Live EPA TRI Facilities", value=True)
+        show_epa = lcol3.checkbox("Live EPA TRI Facilities", value=False)
         show_weather = lcol4.checkbox("Live NWS Weather", value=False)
 
     layers: list[pdk.Layer] = []
@@ -230,9 +227,10 @@ def render_map_overlay(
         map_style="light",
     )
 
-    st.pydeck_chart(deck, use_container_width=True)
+    st.pydeck_chart(deck, width="stretch", height=600)
 
     # Map Legend
+    st.markdown("**Map legend**")
     st.markdown(
         """
         <div style="display: flex; flex-wrap: wrap; gap: 14px; font-size: 13px; margin-top: 4px; margin-bottom: 16px;">
@@ -251,74 +249,104 @@ def render_map_overlay(
     )
 
     # Entity Detail Inspector
-    st.divider()
-    st.subheader("🔍 Geospatial Entity & Public API Inspector")
-    entity_options = {node.name: node for node in data.nodes}
-    selected_node_name = st.selectbox(
-        "Select an entity to inspect live public API records & graph connections:",
-        options=sorted(entity_options.keys()),
-        key="geo_entity_inspector",
-    )
+    with st.expander(":material/search: Inspect a mapped entity", expanded=False):
+        entity_options = {node.name: node for node in data.nodes}
+        selected_node_name = st.selectbox(
+            "Entity",
+            options=sorted(entity_options.keys()),
+            key="geo_entity_inspector",
+        )
 
-    if selected_node_name:
-        node_record = entity_options[selected_node_name]
-        entity = entity_from_record(node_record)
-        icol1, icol2 = st.columns([1, 1])
+        if selected_node_name:
+            node_record = entity_options[selected_node_name]
+            entity = entity_from_record(node_record)
+            icol1, icol2 = st.columns([1, 1])
 
-        with icol1:
-            st.markdown(f"### {entity.name}")
-            st.caption(f"**Entity Type:** {entity.entity_type.label}")
-            if entity.description:
-                st.write(entity.description)
+            with icol1:
+                st.markdown(f"### {entity.name}")
+                st.caption(f"**Entity Type:** {entity.entity_type.label}")
+                if entity.description:
+                    st.write(entity.description)
 
-            # Check connected edges in knowledge graph
-            related_edges = [
-                e
-                for e in data.edges
-                if e.source_id == node_record.id or e.target_id == node_record.id
-            ]
-            st.markdown(f"**Knowledge Graph Connections ({len(related_edges)}):**")
-            for e in related_edges[:6]:
-                other_id = e.target_id if e.source_id == node_record.id else e.source_id
-                other_name = next(
-                    (n.name for n in data.nodes if n.id == other_id), str(other_id)
-                )
-                st.markdown(
-                    f"- *{e.relationship_label}* `{other_name}` "
-                    f"([{e.evidence_state.replace('_', ' ').capitalize()}])"
-                )
-                if e.summary:
-                    st.caption(f"  {e.summary}")
+                related_edges = [
+                    edge
+                    for edge in data.edges
+                    if edge.source_id == node_record.id or edge.target_id == node_record.id
+                ]
+                st.markdown(f"**Knowledge Graph Connections ({len(related_edges)}):**")
+                for edge in related_edges[:6]:
+                    other_id = (
+                        edge.target_id if edge.source_id == node_record.id else edge.source_id
+                    )
+                    other_name = next(
+                        (node.name for node in data.nodes if node.id == other_id),
+                        str(other_id),
+                    )
+                    st.markdown(
+                        f"- *{edge.relationship_label}* `{other_name}` "
+                        f"([{edge.evidence_state.replace('_', ' ').capitalize()}])"
+                    )
+                    if edge.summary:
+                        st.caption(f"  {edge.summary}")
 
-        with icol2:
-            st.markdown("### Live Public API Records")
-            fetch_res = entity.fetch(FetchContext(region=filter_state or "Tennessee"))
-
-            if fetch_res.status.value == "ok":
-                st.success(f"Source: `{fetch_res.source}` ({len(fetch_res.records)} record(s))")
-                for rec in fetch_res.records[:3]:
-                    if hasattr(rec, "__dict__"):
-                        st.json({k: v for k, v in vars(rec).items() if v is not None})
-                    elif isinstance(rec, dict):
-                        st.json({k: v for k, v in rec.items() if v is not None})
+            with icol2:
+                st.markdown("### Live public API records")
+                if st.button("Fetch entity records", key="fetch_geo_entity"):
+                    fetch_res = entity.fetch(
+                        FetchContext(region=filter_state or "Tennessee")
+                    )
+                    if fetch_res.status.value == "ok":
+                        st.success(
+                            f"Source: `{fetch_res.source}` "
+                            f"({len(fetch_res.records)} record(s))"
+                        )
+                        for record in fetch_res.records[:3]:
+                            if hasattr(record, "__dict__"):
+                                st.json(
+                                    {
+                                        key: value
+                                        for key, value in vars(record).items()
+                                        if value is not None
+                                    }
+                                )
+                            elif isinstance(record, dict):
+                                st.json(
+                                    {
+                                        key: value
+                                        for key, value in record.items()
+                                        if value is not None
+                                    }
+                                )
+                            else:
+                                st.write(record)
                     else:
-                        st.write(rec)
-            else:
-                st.info(f"Status: {fetch_res.status.value}. {fetch_res.message or ''}")
+                        st.info(
+                            f"Status: {fetch_res.status.value}. "
+                            f"{fetch_res.message or ''}"
+                        )
 
-            # Also offer Europe PMC literature search for conditions and chemicals
-            if entity.entity_type.value in ("condition", "chemical", "pollutant", "mechanism"):
-                with st.expander("📚 Live Europe PMC Scientific Literature"):
-                    pmc = EuropePMCClient()
-                    papers = pmc.search(f'"{entity.name}"', page_size=3)
+                if entity.entity_type.value in (
+                    "condition",
+                    "chemical",
+                    "pollutant",
+                    "mechanism",
+                ) and st.button("Search Europe PMC", key="search_geo_entity_papers"):
+                    papers = EuropePMCClient().search(
+                        f'"{entity.name}"', page_size=3
+                    )
                     if papers:
-                        for p in papers:
-                            st.markdown(f"**{p.get('title')}**")
+                        for paper in papers:
+                            st.markdown(f"**{paper.get('title')}**")
                             st.caption(
-                                f"{p.get('authorString', '')} ({p.get('pubYear', '')}) "
-                                f"- *{p.get('journalTitle', '')}*"
+                                f"{paper.get('authorString', '')} "
+                                f"({paper.get('pubYear', '')}) - "
+                                f"*{paper.get('journalTitle', '')}*"
                             )
-                            if p.get("pmid"):
-                                st.markdown(f"[PubMed {p.get('pmid')}](https://pubmed.ncbi.nlm.nih.gov/{p.get('pmid')})")
+                            if paper.get("pmid"):
+                                st.markdown(
+                                    f"[PubMed {paper.get('pmid')}]"
+                                    f"(https://pubmed.ncbi.nlm.nih.gov/"
+                                    f"{paper.get('pmid')})"
+                                )
                     else:
                         st.caption(f"No indexed Europe PMC papers for '{entity.name}'.")
