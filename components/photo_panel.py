@@ -44,7 +44,10 @@ def _show_result(result: ClassificationResult) -> None:
             term = _extract_search_term(suggestion.condition)
             if bar_col.button(f"Explore '{term}' in graph", key=f"pivot_{rank}"):
                 st.session_state["graph_search_query"] = term
-                st.toast(f"Graph search set to '{term}'. Switch to the Network Graph tab to inspect.", icon="🕸️")
+                st.toast(
+                    f"Graph search set to '{term}'. Switch to the Network Graph tab to inspect.",
+                    icon=":material/hub:",
+                )
 
     st.caption(
         f"Model: {result.model_version}. Suggestions are unreviewed hypotheses "

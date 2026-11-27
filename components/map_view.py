@@ -70,7 +70,7 @@ def render_map_overlay(
     with col3:
         st.metric("Spatial Relationship Arcs", len(geo_data["arcs"]))
 
-    with st.expander("🗺️ Map Layer & Display Controls", expanded=True):
+    with st.expander(":material/map: Map Layer & Display Controls", expanded=True):
         lcol1, lcol2, lcol3, lcol4 = st.columns(4)
         show_nodes = lcol1.checkbox("Graph Nodes", value=True)
         show_arcs = lcol2.checkbox("Relationship Arcs", value=True)
@@ -252,7 +252,7 @@ def render_map_overlay(
 
     # Entity Detail Inspector
     st.divider()
-    st.subheader("🔍 Geospatial Entity & Public API Inspector")
+    st.subheader(":material/search: Geospatial Entity & Public API Inspector")
     entity_options = {node.name: node for node in data.nodes}
     selected_node_name = st.selectbox(
         "Select an entity to inspect live public API records & graph connections:",
@@ -308,7 +308,7 @@ def render_map_overlay(
 
             # Also offer Europe PMC literature search for conditions and chemicals
             if entity.entity_type.value in ("condition", "chemical", "pollutant", "mechanism"):
-                with st.expander("📚 Live Europe PMC Scientific Literature"):
+                with st.expander(":material/menu_book: Live Europe PMC Scientific Literature"):
                     pmc = EuropePMCClient()
                     papers = pmc.search(f'"{entity.name}"', page_size=3)
                     if papers:

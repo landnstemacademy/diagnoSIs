@@ -14,7 +14,7 @@ from utils.graph import KnowledgeGraphService
 
 st.set_page_config(
     page_title="Regional Diagnosis & Discovery Dashboard",
-    page_icon="🧬",
+    page_icon=":material/biotech:",
     layout="wide",
 )
 
@@ -41,10 +41,10 @@ service = KnowledgeGraphService()
 
 tab_photo, tab_map, tab_graph, tab_api = st.tabs(
     [
-        "📸 Step 1 · Photo Analysis & Intake",
-        "🗺️ US Map Knowledge Graph Overlay",
-        "🕸️ Interactive Network Graph",
-        "🌐 Live Public API Explorer",
+        ":material/photo_camera: Step 1 · Photo Analysis & Intake",
+        ":material/map: US Map Knowledge Graph Overlay",
+        ":material/hub: Interactive Network Graph",
+        ":material/public: Live Public API Explorer",
     ]
 )
 
