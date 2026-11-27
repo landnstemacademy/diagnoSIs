@@ -1,4 +1,4 @@
-"""Step 1: photo upload, clinical intake context, and ranked suggestions."""
+"""Photo upload, clinical intake context, and ranked suggestions."""
 
 import streamlit as st
 
@@ -45,7 +45,7 @@ def _show_result(result: ClassificationResult) -> None:
             if bar_col.button(f"Explore '{term}' in graph", key=f"pivot_{rank}"):
                 st.session_state["graph_search_query"] = term
                 st.toast(
-                    f"Graph search set to '{term}'. Switch to the Network Graph tab to inspect.",
+                    f"Network graph filtered to '{term}'.",
                     icon=":material/hub:",
                 )
 
@@ -58,10 +58,9 @@ def _show_result(result: ClassificationResult) -> None:
 
 def render_photo_panel() -> None:
     """Draws clinical intake inputs, photo uploader, and suggestions."""
-    st.subheader("Step 1 · Clinical Case Intake & Photo Analysis")
+    st.subheader("Photo & case intake")
     st.caption(
-        "Upload an affected area photo to generate candidate condition hypotheses, "
-        "document observational history, and cross-reference regional evidence."
+        "Upload a photo for candidate condition hypotheses and document observations."
     )
 
     available, reason = model_status()
@@ -70,7 +69,7 @@ def render_photo_panel() -> None:
 
     upload_col, result_col = st.columns([1.1, 1.3], gap="large")
     with upload_col:
-        with st.expander("Clinical Case Context (Optional)", expanded=True):
+        with st.expander("Clinical case context (optional)", expanded=False):
             body_site = st.selectbox(
                 "Anatomical Body Site",
                 ["Unspecified", "Face / Head", "Neck / Torso", "Upper Extremity / Hand", "Lower Extremity / Foot", "Generalized"],
