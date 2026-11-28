@@ -77,4 +77,4 @@ with graph_addon, st.popover(
     render_knowledge_graph(service)
 
 with st.container(border=True):
-    render_map_overlay(service, default_region="Tennessee")
+    render_map_overlay(service)

@@ -8,6 +8,11 @@ AI TN Challenge 26/27
 uv run streamlit run streamlit_app.py
 ```
 
+Streamlit's recursive file watcher is disabled because it scans the large
+in-workspace virtual environment and can overflow inotify queues. Refresh the
+browser after code changes. To opt into automatic reload in a smaller workspace,
+run `uv run streamlit run streamlit_app.py --server.fileWatcherType watchdog`.
+
 ## Photo classification
 
 Step 1 of the app takes a close-up photo and shows ranked skin-infection
@@ -25,11 +30,20 @@ uv run --group train python training/train_infection_cls.py
 The GitHub Pages demo runs in the browser and can't load the model, so it shows
 "classification unavailable" there.
 
-To replace the graph from the bundled consolidated public-health data:
+To augment the knowledge graph with nationwide public-health surveillance data
+from the bundled dataset:
 
 ```shell
 uv run python generate_graph.py --local
 ```
+
+This preserves the existing evidence network and adds measures reported in at
+least 40 regions, linked to each reported state or territory. Surveillance links
+describe reporting coverage, not causation or prevalence. The map defaults to
+**All Mapped Regions** and highlights state markers; relationship arcs are
+off by default to keep nationwide coverage legible. The optional NWS overlay
+fetches one forecast location per mapped region (or the selected region) and
+caches results for 15 minutes.
 
 ## GitHub Pages demo
 

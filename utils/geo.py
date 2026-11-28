@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import math
 from typing import Any
 
 from utils.entities import Entity, FetchContext, entity_from_record
@@ -21,6 +20,7 @@ STATE_CENTROIDS: dict[str, tuple[float, float]] = {
     "district of columbia": (38.897438, -77.026817),
     "florida": (27.766279, -81.686783),
     "georgia": (33.040619, -83.643074),
+    "guam": (13.4443, -144.7937),
     "hawaii": (21.094318, -157.498337),
     "idaho": (44.240459, -114.478828),
     "illinois": (40.349457, -88.986137),
@@ -43,6 +43,7 @@ STATE_CENTROIDS: dict[str, tuple[float, float]] = {
     "new jersey": (40.298904, -74.521011),
     "new mexico": (34.840515, -106.248482),
     "new york": (42.165726, -74.948051),
+    "new york city": (40.7128, -74.0060),
     "north carolina": (35.630066, -79.806419),
     "north dakota": (47.528912, -99.784012),
     "ohio": (40.388783, -82.764915),
@@ -57,6 +58,8 @@ STATE_CENTROIDS: dict[str, tuple[float, float]] = {
     "utah": (40.150032, -111.862434),
     "vermont": (44.045876, -72.710686),
     "virginia": (37.769337, -78.169968),
+    "virgin islands": (18.3358, -64.8963),
+    "u.s. virgin islands": (18.3358, -64.8963),
     "washington": (47.400902, -121.490494),
     "west virginia": (38.491226, -80.954453),
     "wisconsin": (44.268543, -89.616508),
@@ -101,7 +104,6 @@ def build_geospatial_graph_data(
     data: KnowledgeGraphData, context: FetchContext | None = None
 ) -> dict[str, Any]:
     """Projects knowledge graph nodes and relationships to geographic coordinates."""
-    ctx = context or FetchContext()
     entities: dict[str, Entity] = {node.id: entity_from_record(node) for node in data.nodes}
 
     node_coords: dict[str, tuple[float, float]] = {}
@@ -113,36 +115,41 @@ def build_geospatial_graph_data(
         if coords:
             node_coords[reg.id] = coords
 
-    # Radial distribution offset prevents overlapping concentric points on identical state centroids.
-    angle_step = 2.0 * math.pi / max(len(entities), 1)
-    radius_deg = 0.85
-
-    for idx, (node_id, ent) in enumerate(entities.items()):
+    for node_id in entities:
         if node_id in node_coords:
             continue
 
-        target_region_name: str | None = None
+        associated_coords: set[tuple[float, float]] = set()
         for edge in data.edges:
             if edge.source_id == node_id and edge.target_id in node_coords:
-                target_region_name = entities[edge.target_id].name
-                break
+                associated_coords.add(node_coords[edge.target_id])
             elif edge.target_id == node_id and edge.source_id in node_coords:
-                target_region_name = entities[edge.source_id].name
-                break
+                associated_coords.add(node_coords[edge.source_id])
 
-        base_coords = get_state_centroid(target_region_name) if target_region_name else None
-        if not base_coords and ctx.region:
-            base_coords = get_state_centroid(ctx.region)
-        if not base_coords:
-            base_coords = STATE_CENTROIDS["tennessee"]
+        if associated_coords:
+            node_coords[node_id] = (
+                sum(lat for lat, _ in associated_coords) / len(associated_coords),
+                sum(lon for _, lon in associated_coords) / len(associated_coords),
+            )
+            continue
 
-        lat_offset = radius_deg * math.cos(idx * angle_step)
-        lon_offset = radius_deg * math.sin(idx * angle_step)
-        node_coords[node_id] = (base_coords[0] + lat_offset, base_coords[1] + lon_offset)
+        edge_region_coords = {
+            coords
+            for edge in data.edges
+            if edge.source_id == node_id or edge.target_id == node_id
+            if (coords := get_state_centroid(edge.region or "")) is not None
+        }
+        if edge_region_coords:
+            node_coords[node_id] = (
+                sum(lat for lat, _ in edge_region_coords) / len(edge_region_coords),
+                sum(lon for _, lon in edge_region_coords) / len(edge_region_coords),
+            )
 
     # Compile node records for Pydeck ScatterplotLayer.
     node_records: list[dict[str, Any]] = []
     for node_id, ent in entities.items():
+        if node_id not in node_coords:
+            continue
         lat, lon = node_coords[node_id]
         rgb = hex_to_rgb(ent.node_color)
         desc = ent.description or f"{ent.entity_type.label} record in graph"

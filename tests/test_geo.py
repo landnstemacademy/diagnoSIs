@@ -23,6 +23,8 @@ def test_state_centroids() -> None:
     assert round(tn[0], 1) == 35.7
     assert round(tn[1], 1) == -86.7
     assert get_state_centroid("NonExistentLand") is None
+    assert get_state_centroid("Guam") is not None
+    assert get_state_centroid("Virgin Islands") is not None
 
 
 def test_hex_to_rgb() -> None:
@@ -82,3 +84,24 @@ def test_build_geospatial_graph_data() -> None:
     assert len(arc["target_position"]) == 2
     assert "reported in" in arc["tooltip_text"]
     assert "Eczema" in arc["tooltip_text"]
+
+
+def test_unlocated_entities_are_not_placed_in_tennessee() -> None:
+    data = KnowledgeGraphData(
+        title="Test Graph",
+        description="Test",
+        generated_at="2026-11-22",
+        model="test",
+        nodes=(
+            GraphNodeRecord(
+                id=NodeId("unmapped_1"),
+                name="Unmapped entity",
+                entity_type=EntityType.CONDITION,
+            ),
+        ),
+        edges=(),
+    )
+
+    geo = build_geospatial_graph_data(data)
+
+    assert geo["nodes"] == []
