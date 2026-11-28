@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from concurrent.futures import ThreadPoolExecutor, as_completed
 
 import pandas as pd
 import pydeck as pdk
@@ -15,13 +16,80 @@ from utils.api.epa import EPAEnvirofactsClient
 from utils.api.europe_pmc import EuropePMCClient
 from utils.api.nws import NWSWeatherClient
 from utils.entities import FetchContext, entity_from_record
-from utils.geo import STATE_CENTROIDS, build_geospatial_graph_data, get_state_centroid
+from utils.geo import build_geospatial_graph_data, get_state_centroid
 from utils.graph import KnowledgeGraphService
+
+NWS_CACHE_TTL_SECONDS = 900
+NWS_MAX_WORKERS = 8
+
+
+@st.cache_data(ttl=NWS_CACHE_TTL_SECONDS, max_entries=100, show_spinner=False)
+def _cached_nws_region_record(
+    region_name: str, latitude: float, longitude: float
+) -> dict[str, object] | None:
+    observations = NWSWeatherClient().fetch_observations(
+        latitude, longitude, region_name=region_name
+    )
+    if not observations:
+        return None
+
+    observation = observations[0]
+    forecast_lines = [
+        f"{item.quality_notes or ''} {item.value} {item.unit}".strip()
+        for item in observations
+    ]
+    return {
+        "name": f"NWS: {observation.reporting_area or region_name}",
+        "coordinates": [longitude, latitude],
+        "color": [3, 169, 244, 220],
+        "notes": " | ".join(forecast_lines),
+        "tooltip_text": (
+            f"NWS: {observation.reporting_area or region_name}\n"
+            + "\n".join(forecast_lines)
+        ),
+    }
+
+
+def _fetch_nws_weather_records(region_names: tuple[str, ...]) -> list[dict[str, object]]:
+    targets = []
+    for region_name in region_names:
+        coordinates = get_state_centroid(region_name)
+        if coordinates is not None:
+            targets.append((region_name, coordinates))
+
+    if not targets:
+        return []
+
+    records: list[dict[str, object]] = []
+    with ThreadPoolExecutor(max_workers=min(NWS_MAX_WORKERS, len(targets))) as executor:
+        futures = {
+            executor.submit(
+                _cached_nws_region_record,
+                region_name,
+                coordinates[0],
+                coordinates[1],
+            ): region_name
+            for region_name, coordinates in targets
+        }
+        for future in as_completed(futures):
+            region_name = futures[future]
+            try:
+                record = future.result()
+            except (requests.RequestException, ValueError, KeyError) as exc:
+                logger.warning(
+                    "NWS live query failed for %s in map overlay: %s",
+                    region_name,
+                    exc,
+                )
+                continue
+            if record is not None:
+                records.append(record)
+    return records
 
 
 def render_map_overlay(
     service: KnowledgeGraphService,
-    default_region: str = "Tennessee",
+    default_region: str | None = None,
 ) -> None:
     st.markdown(
         """
@@ -45,18 +113,26 @@ def render_map_overlay(
 
     data = service.load()
     available_regions = sorted(
-        {node.name for node in data.nodes if node.entity_type.value == "region"}
+        {
+            node.name
+            for node in data.nodes
+            if node.entity_type.value == "region"
+            and get_state_centroid(node.name) is not None
+        }
     )
-    if not available_regions:
-        available_regions = ["Tennessee", "Alabama", "Georgia", "Texas", "California"]
 
     col1, col2, col3 = st.columns([1.5, 1.5, 2])
     with col1:
+        default_index = (
+            available_regions.index(default_region) + 1
+            if default_region in available_regions
+            else 0
+        )
         selected_region = st.selectbox(
             "Filter Region / State",
             options=["All Mapped Regions"] + available_regions,
-            index=1 if default_region in available_regions else 0,
-            key="map_region_select",
+            index=default_index,
+            key="map_region_select_nationwide",
         )
     with col2:
         filter_state = None if selected_region == "All Mapped Regions" else selected_region
@@ -70,7 +146,7 @@ def render_map_overlay(
         st.caption("Live EPA and weather overlays are opt-in.")
         lcol1, lcol2, lcol3, lcol4 = st.columns(4)
         show_nodes = lcol1.checkbox("Graph Nodes", value=True)
-        show_arcs = lcol2.checkbox("Relationship Arcs", value=True)
+        show_arcs = lcol2.checkbox("Relationship Arcs", value=False)
         show_epa = lcol3.checkbox("Live EPA TRI Facilities", value=False)
         show_weather = lcol4.checkbox("Live NWS Weather", value=False)
 
@@ -100,23 +176,7 @@ def render_map_overlay(
                     & (arcs_df["target_id"].isin(linked_node_ids))
                 ]
 
-    # 1. Knowledge Graph Nodes Layer
-    if show_nodes and not nodes_df.empty:
-        layers.append(
-            pdk.Layer(
-                "ScatterplotLayer",
-                data=nodes_df,
-                get_position="coordinates",
-                get_color="color",
-                get_radius="size * 2500",
-                pickable=True,
-                auto_highlight=True,
-                radius_min_pixels=6,
-                radius_max_pixels=25,
-            )
-        )
-
-    # 2. Knowledge Graph Relationship Arcs Layer
+    # Draw arcs first so state markers remain visible above dense relationships.
     if show_arcs and not arcs_df.empty:
         layers.append(
             pdk.Layer(
@@ -131,6 +191,39 @@ def render_map_overlay(
                 auto_highlight=True,
             )
         )
+
+    # Draw regular entities before the more prominent state/territory markers.
+    if show_nodes and not nodes_df.empty:
+        entity_df = nodes_df[nodes_df["entity_type"] != "Region"]
+        region_df = nodes_df[nodes_df["entity_type"] == "Region"]
+        if not entity_df.empty:
+            layers.append(
+                pdk.Layer(
+                    "ScatterplotLayer",
+                    data=entity_df,
+                    get_position="coordinates",
+                    get_color="color",
+                    get_radius="size * 2500",
+                    pickable=True,
+                    auto_highlight=True,
+                    radius_min_pixels=5,
+                    radius_max_pixels=20,
+                )
+            )
+        if not region_df.empty:
+            layers.append(
+                pdk.Layer(
+                    "ScatterplotLayer",
+                    data=region_df,
+                    get_position="coordinates",
+                    get_color=[21, 101, 192, 240],
+                    get_radius=30000,
+                    pickable=True,
+                    auto_highlight=True,
+                    radius_min_pixels=8,
+                    radius_max_pixels=15,
+                )
+            )
 
     # 3. Live EPA TRI Facilities Layer
     tri_records: list[dict] = []
@@ -175,28 +268,11 @@ def render_map_overlay(
 
     # 4. Live NWS Weather Layer
     if show_weather:
-        weather_records: list[dict] = []
-        center_target = filter_state or "Tennessee"
-        coords = get_state_centroid(center_target) or STATE_CENTROIDS["tennessee"]
-        try:
-            nws_client = NWSWeatherClient()
-            w_obs = nws_client.fetch_observations(coords[0], coords[1], region_name=center_target)
-            for w in w_obs:
-                weather_records.append(
-                    {
-                        "name": f"NWS: {w.reporting_area}",
-                        "coordinates": [coords[1], coords[0]],
-                        "color": [3, 169, 244, 220],
-                        "notes": f"{w.value} {w.unit} - {w.quality_notes}",
-                        "tooltip_text": (
-                            f"NWS: {w.reporting_area}\n"
-                            f"{w.value} {w.unit}\n"
-                            f"{w.quality_notes or ''}"
-                        ),
-                    }
-                )
-        except (requests.RequestException, ValueError, KeyError) as exc:
-            logger.warning("NWS live query failed in map overlay: %s", exc)
+        weather_regions = (filter_state,) if filter_state else tuple(available_regions)
+        with st.spinner(
+            f"Fetching NWS forecasts for {len(weather_regions)} mapped region(s)..."
+        ):
+            weather_records = _fetch_nws_weather_records(weather_regions)
 
         if weather_records:
             w_df = pd.DataFrame(weather_records)
@@ -212,6 +288,8 @@ def render_map_overlay(
                     radius_max_pixels=20,
                 )
             )
+        else:
+            st.caption("NWS returned no forecast data for the mapped region(s).")
 
     # Viewport centering
     if filter_state and get_state_centroid(filter_state):
