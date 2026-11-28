@@ -45,6 +45,24 @@ off by default to keep nationwide coverage legible. The optional NWS overlay
 fetches one forecast location per mapped region (or the selected region) and
 caches results for 15 minutes.
 
+## Scientific literature graph updates
+
+Use the literature augmentation CLI to search PubMed and Europe PMC, extract
+candidate relationships from paper abstracts with Gemini, and add them to the
+knowledge graph for review. Set `GEMINI_API_KEY` in the environment or `.env`.
+Each source is limited to 10 papers per run by default; results are deduplicated
+by PMID and DOI. Extracted relationships are always marked `proposed` and
+include their paper citation.
+
+```shell
+uv run python augment_graph_from_papers.py \
+  --query '"flooding" AND "bacterial infection"'
+```
+
+Use `--max-results 20` to change the per-source result cap, `--output` to write
+to another graph file, or `--dry-run` to analyze without saving changes. Only
+paper metadata and abstracts are retrieved; the script does not fetch full text.
+
 ## GitHub Pages demo
 
 The `main` branch deploys the bundled knowledge-graph demo to GitHub Pages through [stlite](https://stlite.net/).
