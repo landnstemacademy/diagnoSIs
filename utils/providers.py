@@ -5,8 +5,6 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-import requests
-
 from utils.api.epa import EPAEnvirofactsClient
 from utils.api.europe_pmc import EuropePMCClient
 from utils.api.nws import NWSWeatherClient
@@ -80,6 +78,7 @@ class LiveEnvironmentalDataProvider:
         self.epa = epa_client or EPAEnvirofactsClient()
         self.nws = nws_client or NWSWeatherClient()
         self._cache: dict[str, tuple[EnvironmentalObservation, ...]] = {}
+        self._state_cache: dict[str, tuple[EnvironmentalObservation, ...]] = {}
 
     def fetch_for(
         self, entity: Any, context: Any
@@ -98,23 +97,29 @@ class LiveEnvironmentalDataProvider:
                 records,
             )
 
-        observations: list[EnvironmentalObservation] = []
-        try:
-            # Query EPA TRI for industrial facilities in the state reporting relevant releases.
-            observations.extend(
-                self.epa.fetch_tri_observations(
-                    state=state_abbr,
-                    chemical_or_pollutant=entity.name,
-                    limit=15,
+        if state_abbr not in self._state_cache:
+            try:
+                self._state_cache[state_abbr] = tuple(
+                    self.epa.fetch_tri_observations(state=state_abbr, limit=20)
                 )
-            )
-        except (requests.RequestException, ValueError, KeyError) as exc:
-            logger.warning("EPA live provider failed for %s: %s", entity.name, exc)
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("State TRI fetch failed for %s: %s", state_abbr, exc)
+                self._state_cache[state_abbr] = ()
 
-        records_tuple = tuple(observations)
-        self._cache[cache_key] = records_tuple
+        state_records = self._state_cache[state_abbr]
+        entity_name_lower = entity.name.lower()
+        filtered = tuple(
+            r for r in state_records
+            if entity_name_lower in (r.pollutant_or_chemical or "").lower()
+            or entity_name_lower in (r.station_or_facility_id or "").lower()
+        )
+        # If no specific pollutant match is found in facility IDs, associate state facilities to maintain context
+        if not filtered and state_records:
+            filtered = state_records[:3]
 
-        if not records_tuple:
+        self._cache[cache_key] = filtered
+
+        if not filtered:
             return FetchResult(
                 FetchStatus.EMPTY,
                 "EPA Envirofacts TRI",
@@ -125,7 +130,7 @@ class LiveEnvironmentalDataProvider:
         return FetchResult(
             FetchStatus.OK,
             "EPA Envirofacts TRI",
-            records_tuple,
+            filtered,
         )
 
 
@@ -135,6 +140,7 @@ class LiveLiteratureDataProvider:
     def __init__(self, client: EuropePMCClient | None = None) -> None:
         self.client = client or EuropePMCClient()
         self._cache: dict[str, tuple[dict[str, Any], ...]] = {}
+        self._failed_queries: set[str] = set()
 
     def fetch_for_entity(self, entity_name: str, exposure: str = "") -> tuple[dict[str, Any], ...]:
         query = f'"{entity_name}"'
@@ -144,7 +150,17 @@ class LiveLiteratureDataProvider:
         if query in self._cache:
             return self._cache[query]
 
-        results = self.client.search(query, page_size=5)
+        if query in self._failed_queries:
+            return ()
+
+        try:
+            results = self.client.search(query, page_size=5)
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("Europe PMC query failed for '%s': %s", query, exc)
+            self._failed_queries.add(query)
+            self._cache[query] = ()
+            return ()
+
         parsed: list[dict[str, Any]] = []
         for r in results:
             parsed.append(

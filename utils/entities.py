@@ -64,6 +64,14 @@ def create_default_registry() -> ProviderRegistry:
     )
 
 
+def create_local_registry() -> ProviderRegistry:
+    return ProviderRegistry(
+        environmental=None,
+        consolidated_health=_DEFAULT_CONSOLIDATED_PROVIDER,
+        literature=None,
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class FetchContext:
     """Inputs and providers available while fetching entity data."""
@@ -90,6 +98,7 @@ class ConsolidatedHealthDataProvider:
             data_path = Path(__file__).resolve().parents[1] / "consolidated_health_data.json"
         self.data_path = Path(data_path)
         self._records: tuple[dict[str, object], ...] | None = None
+        self._token_index: dict[str, list[dict[str, object]]] | None = None
 
     def _load_records(self) -> tuple[dict[str, object], ...]:
         if self._records is None:
@@ -107,6 +116,19 @@ class ConsolidatedHealthDataProvider:
             )
         return self._records
 
+    def _ensure_index(self) -> dict[str, list[dict[str, object]]]:
+        if self._token_index is None:
+            records = self._load_records()
+            index: dict[str, list[dict[str, object]]] = {}
+            for r in records:
+                searchable = f"{r.get('measure', '')} {r.get('category', '')} {r.get('extra', '')} {r.get('state', '')}".lower()
+                tokens = set(re.findall(r"[a-z0-9]+", searchable))
+                for tok in tokens:
+                    if len(tok) >= 3:
+                        index.setdefault(tok, []).append(r)
+            self._token_index = index
+        return self._token_index
+
     def fetch_for(
         self,
         entity: Entity,
@@ -114,15 +136,40 @@ class ConsolidatedHealthDataProvider:
         fields: tuple[str, ...] = ("measure", "category", "extra"),
     ) -> FetchResult[object]:
         try:
-            records = self._load_records()
+            self._load_records()
+            token_index = self._ensure_index()
         except (FileNotFoundError, ValueError) as exc:
             return FetchResult.unavailable(str(exc), "consolidated_health_data.json")
 
         names = (entity.name, *entity.aliases)
         normalized_names = tuple(_normalize_text(name) for name in names if name)
-        matches: list[dict[str, object]] = []
 
-        for record in records:
+        candidate_sets: list[list[dict[str, object]]] = []
+        for name in normalized_names:
+            words = [w for w in re.findall(r"[a-z0-9]+", name) if len(w) >= 3]
+            for w in words:
+                if w in token_index:
+                    candidate_sets.append(token_index[w])
+
+        if not candidate_sets:
+            return FetchResult(
+                FetchStatus.EMPTY,
+                "consolidated_health_data.json",
+                (),
+                f"No consolidated health records matched {entity.name}.",
+            )
+
+        seen_ids: set[int] = set()
+        candidates: list[dict[str, object]] = []
+        for rec_list in candidate_sets:
+            for rec in rec_list:
+                rec_id = id(rec)
+                if rec_id not in seen_ids:
+                    seen_ids.add(rec_id)
+                    candidates.append(rec)
+
+        matches: list[dict[str, object]] = []
+        for record in candidates:
             if context.region:
                 state = _normalize_text(str(record.get("state", "")))
                 if state and state != _normalize_text(context.region):

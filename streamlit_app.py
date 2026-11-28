@@ -2,6 +2,7 @@
 
 import streamlit as st
 
+from components.ai_discovery import render_ai_discovery
 from components.api_explorer import render_api_explorer
 from components.graph_view import render_knowledge_graph
 from components.map_view import render_map_overlay
@@ -46,7 +47,14 @@ st.caption(
 )
 service = KnowledgeGraphService()
 
-intake_addon, api_addon, graph_addon = st.columns(3, gap="small")
+ai_addon, intake_addon, api_addon, graph_addon = st.columns(4, gap="small")
+with ai_addon, st.popover(
+    "AI Discovery",
+    icon=":material/psychology:",
+    width="stretch",
+):
+    render_ai_discovery(service)
+
 with intake_addon, st.popover(
     "Case intake",
     icon=":material/add_a_photo:",

@@ -11,7 +11,7 @@ from utils.models import EnvironmentalObservation
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_TIMEOUT = 10
+DEFAULT_TIMEOUT = 3
 
 
 class EPAEnvirofactsClient:
@@ -22,15 +22,18 @@ class EPAEnvirofactsClient:
     def __init__(self, timeout: int = DEFAULT_TIMEOUT) -> None:
         self.timeout = timeout
         self._session = requests.Session()
-        # EPA blocks default requests User-Agent headers intermittently.
+        # EPA blocks default requests User-Agent headers intermittently and requires JSON accept header.
         self._session.headers.update(
-            {"User-Agent": "RegionalDiagnosisResearchDashboard/1.0 (academic public-health research)"}
+            {
+                "User-Agent": "RegionalDiagnosisResearchDashboard/1.0 (academic public-health research)",
+                "Accept": "application/json",
+            }
         )
 
     def fetch_tri_facilities(self, state: str, limit: int = 50) -> list[dict[str, Any]]:
         clean_state = state.strip().upper()
-        # Single-slice indexing format required by EPA Envirofacts service syntax.
-        url = f"{self.BASE_URL}/TRI_FACILITY/STATE_ABBR/{clean_state}/JSON/1:{limit}"
+        # EPA Envirofacts rows indexing syntax with explicit JSON format.
+        url = f"{self.BASE_URL}/TRI_FACILITY/STATE_ABBR/{clean_state}/rows/1:{limit}/JSON"
         try:
             resp = self._session.get(url, timeout=self.timeout)
             resp.raise_for_status()
@@ -39,7 +42,7 @@ class EPAEnvirofactsClient:
                 return data
             return []
         except (requests.RequestException, ValueError) as exc:
-            logger.warning("EPA TRI facility query failed for state %s: %s", state, exc)
+            logger.debug("EPA TRI facility query failed for state %s: %s", state, exc)
             return []
 
     def fetch_tri_observations(
@@ -49,10 +52,16 @@ class EPAEnvirofactsClient:
         observations: list[EnvironmentalObservation] = []
 
         for fac in raw_facilities:
-            fac_id = str(fac.get("TRI_FACILITY_ID") or fac.get("FACILITY_NAME") or "TRI")
-            fac_name = fac.get("FACILITY_NAME", "Industrial Facility")
-            lat_str = fac.get("PREF_LATITUDE")
-            lon_str = fac.get("PREF_LONGITUDE")
+            fac_id = str(
+                fac.get("TRI_FACILITY_ID")
+                or fac.get("tri_facility_id")
+                or fac.get("FACILITY_NAME")
+                or fac.get("facility_name")
+                or "TRI"
+            )
+            fac_name = fac.get("FACILITY_NAME") or fac.get("facility_name") or "Industrial Facility"
+            lat_str = fac.get("PREF_LATITUDE") or fac.get("pref_latitude")
+            lon_str = fac.get("PREF_LONGITUDE") or fac.get("pref_longitude")
 
             try:
                 lat = float(lat_str) if lat_str is not None else None
