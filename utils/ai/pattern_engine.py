@@ -170,14 +170,12 @@ class GeminiPatternEngine:
     def discover_patterns(self, context: PatternDiscoveryContext) -> PatternDiscoveryResult:
         prompt_content = _format_context_prompt(context)
         try:
-            # Temperature 0.2 keeps structured relationship extraction grounded without confabulated citations.
             response = self.client.models.generate_content(
                 model=self.model,
                 contents=prompt_content,
                 config=types.GenerateContentConfig(
                     system_instruction=PATTERN_SYSTEM_INSTRUCTION,
                     response_mime_type="application/json",
-                    temperature=0.2,
                 ),
             )
         except Exception as exc:
@@ -277,7 +275,6 @@ class GeminiPatternEngine:
                 contents=chat_contents,
                 config=types.GenerateContentConfig(
                     system_instruction=system_prompt,
-                    temperature=0.3,
                 ),
             )
             return response.text or "No response generated."

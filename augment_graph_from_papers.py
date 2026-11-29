@@ -321,7 +321,6 @@ def _extract_claims(
             contents=prompt,
             config=types.GenerateContentConfig(
                 response_mime_type="application/json",
-                temperature=0.1,
             ),
         )
     except Exception as exc:

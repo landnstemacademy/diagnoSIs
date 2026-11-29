@@ -2,6 +2,7 @@
 
 import streamlit as st
 
+from components.ai_discovery import render_ai_discovery
 from components.graph_view import render_knowledge_graph
 from components.map_view import render_map_overlay
 from components.photo_panel import (
@@ -52,7 +53,7 @@ st.caption(
 service = KnowledgeGraphService()
 case_pipeline = CaseAnalysisService(service)
 
-intake_addon, review_addon, regional_addon, graph_addon = st.columns(4, gap="small")
+intake_addon, review_addon, discovery_addon, graph_addon = st.columns(4, gap="small")
 with (
     intake_addon,
     st.popover(
@@ -74,22 +75,14 @@ with (
     render_case_review_status()
 
 with (
-    regional_addon,
+    discovery_addon,
     st.popover(
-        "Regional evidence",
-        icon=":material/public:",
+        "AI discovery",
+        icon=":material/auto_awesome:",
         width="stretch",
     ),
 ):
-    st.caption(
-        "Regional lookups run only after Analyze case and only for a selected "
-        "state. EPA TRI represents facility reporting, not ambient concentrations "
-        "or personal exposure. NWS records are forecast context, not exposure data."
-    )
-    st.caption(
-        "The map below shows evidence-linked concepts at schematic regional "
-        "offsets. Ambient-air monitor/AQS data is not configured in this build."
-    )
+    render_ai_discovery(service)
 
 with (
     graph_addon,

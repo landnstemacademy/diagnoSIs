@@ -49,13 +49,7 @@ def _render_key_configuration() -> str | None:
     selected_model = st.session_state.get("gemini_model", DEFAULT_GEMINI_MODEL)
 
     with st.container(border=True):
-        status_col, input_col, model_col, btn_col = st.columns([1.2, 2.2, 1.2, 1.0], vertical_alignment="center")
-
-        with status_col:
-            if current_key:
-                st.success(f"Gemini Active: `{selected_model}`", icon=":material/check_circle:")
-            else:
-                st.warning("No Gemini Key Configured", icon=":material/key_off:")
+        input_col, model_col, btn_col = st.columns([2.2, 1.2, 1.0], vertical_alignment="center")
 
         with input_col:
             new_key = st.text_input(
@@ -91,6 +85,11 @@ def _render_key_configuration() -> str | None:
                         st.toast(message, icon=":material/verified:")
                     else:
                         st.error(message)
+
+        if current_key:
+            st.success(f"Gemini Active: `{selected_model}`", icon=":material/check_circle:")
+        else:
+            st.warning("No Gemini Key Configured", icon=":material/key_off:")
 
         if not current_key:
             st.caption(
@@ -226,7 +225,7 @@ def render_ai_discovery(service: KnowledgeGraphService) -> None:
                 st.write("Querying National Weather Service observations...")
                 lat, lon = centroid
                 weather_records = NWSWeatherClient().fetch_observations(
-                    lat, lon, limit=5
+                    lat, lon, region_name=selected_region
                 )
             else:
                 st.write(

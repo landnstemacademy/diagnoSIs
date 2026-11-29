@@ -21,20 +21,19 @@ def test_validate_gemini_key_empty() -> None:
 def test_validate_gemini_key_success() -> None:
     with patch("utils.ai.config.genai.Client") as mock_client_cls:
         mock_client = MagicMock()
-        mock_resp = MagicMock()
-        mock_resp.text = "OK"
-        mock_client.models.generate_content.return_value = mock_resp
+        mock_client.models.get.return_value = MagicMock()
         mock_client_cls.return_value = mock_client
 
-        valid, msg = validate_gemini_key("test-key-123", model="gemini-2.5-flash")
+        valid, msg = validate_gemini_key("test-key-123", model="gemini-3.1-flash-lite")
         assert valid
         assert "Verified" in msg
+        mock_client.models.get.assert_called_once_with(model="gemini-3.1-flash-lite")
 
 
 def test_validate_gemini_key_failure() -> None:
     with patch("utils.ai.config.genai.Client") as mock_client_cls:
         mock_client = MagicMock()
-        mock_client.models.generate_content.side_effect = RuntimeError("API key invalid")
+        mock_client.models.get.side_effect = RuntimeError("API key invalid")
         mock_client_cls.return_value = mock_client
 
         valid, msg = validate_gemini_key("bad-key")

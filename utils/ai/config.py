@@ -7,16 +7,15 @@ import os
 
 from dotenv import load_dotenv
 from google import genai
-from google.genai import errors, types
+from google.genai import errors
 
 logger = logging.getLogger(__name__)
 load_dotenv()
 
-DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
+DEFAULT_GEMINI_MODEL = "gemini-3.1-flash-lite"
 SUPPORTED_GEMINI_MODELS: tuple[str, ...] = (
-    "gemini-2.5-flash",
-    "gemini-1.5-flash",
-    "gemini-2.5-pro",
+    "gemini-3.1-flash-lite",
+    "gemini-3.5-flash",
 )
 
 
@@ -42,19 +41,10 @@ def validate_gemini_key(api_key: str, model: str = DEFAULT_GEMINI_MODEL) -> tupl
         return False, "API key cannot be empty."
 
     try:
-        # Minimal probe token budget prevents consuming free quota during health checks.
+        # Metadata lookup validates the key and model without consuming generation quota.
         client = genai.Client(api_key=clean_key)
-        response = client.models.generate_content(
-            model=model,
-            contents="Respond with 'OK'.",
-            config=types.GenerateContentConfig(
-                max_output_tokens=5,
-                temperature=0.0,
-            ),
-        )
-        if response.text:
-            return True, f"Verified connection with {model}."
-        return False, "Model returned an empty verification response."
+        client.models.get(model=model)
+        return True, f"Verified connection with {model}."
     except (errors.APIError, RuntimeError, ValueError) as exc:
         return False, f"Validation failed: {exc}"
     except Exception as exc:  # noqa: BLE001

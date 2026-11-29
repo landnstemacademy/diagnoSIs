@@ -113,6 +113,22 @@ location per mapped region (or the selected region) and caches results for 15 mi
 An ambient-air monitor/AQS feed is not configured; TRI facility points are not
 ambient pollutant measurements.
 
+## AI discovery
+
+Open **AI discovery** in the top navigation to synthesize patterns across recent
+news, EPA TRI facilities, NWS forecasts, Europe PMC literature, and the knowledge
+graph. Enter a Gemini API key in the panel or set `GEMINI_API_KEY` in the
+environment or `.env`. Two models are available: `gemini-3.1-flash-lite` (default)
+and `gemini-3.5-flash`.
+
+Choose a focus region, optional condition/exposure, and an optional research
+question, then run **Synthesize Underlying Patterns**. Results include a synthesis
+overview, cross-source patterns, testable hypotheses, proposed graph entities, and
+surfaced news. The **Grounded Research Assistant** tab answers questions against
+the same evidence dossier. Proposed entities are not verified evidence and are
+added to the session graph only when you click **Add to Graph**; they are not
+written to the bundled graph.
+
 ## Semantic knowledge-graph search
 
 The graph's nodes and relationships remain in the versioned JSON file so the
@@ -123,9 +139,9 @@ claims; the index is rebuildable and is not committed.
 In the app, open **Evidence network → Graph filters**, enable **Search by meaning**,
 and choose **Build/update semantic index**. This explicit action sends graph
 claim text to Gemini (`gemini-embedding-001`) to generate embeddings. Queries
-are also sent to Gemini; vectors remain local. Configure `GEMINI_API_KEY` in the
-environment or `.env` before launching the app. Without an index, the existing
-exact-text search remains available.
+are also sent to Gemini; vectors remain local. Configure a key in **AI discovery**
+or set `GEMINI_API_KEY` in the environment or `.env` before launching the app.
+Without an index, the existing exact-text search remains available.
 
 The Evidence network popover can export a Markdown summary, filtered evidence CSV,
 or the current graph as JSON. These downloads contain graph evidence only, not case
