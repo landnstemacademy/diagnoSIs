@@ -91,7 +91,45 @@ def test_local_generation_adds_nationwide_coverage_and_preserves_existing_graph(
     assert any(node.id == "atopic_dermatitis" for node in graph.nodes)
     assert not any("alcohol" in node.name.casefold() for node in graph.nodes)
 
+    varicella = next(
+        node for node in graph.nodes if node.id == "surveillance_varicella_disease"
+    )
+    chickenpox_edge = next(
+        edge
+        for edge in graph.edges
+        if edge.id == "chickenpox_varicella_surveillance"
+    )
+    varicella_region_edges = [
+        edge
+        for edge in graph.edges
+        if edge.source_id == varicella.id
+        and edge.id.startswith("surveillance_varicella_disease_")
+    ]
+    assert chickenpox_edge.source_id == "chickenpox"
+    assert chickenpox_edge.target_id == varicella.id
+    assert chickenpox_edge.evidence_state.value == "limited"
+    assert len(varicella_region_edges) >= 30
+    assert all(
+        edge.source_url
+        and edge.time_period
+        and "cumulative year-to-date" in (edge.summary or "")
+        and "not causation or prevalence" in (edge.summary or "")
+        for edge in varicella_region_edges
+    )
+
     map_data = build_geospatial_graph_data(graph)
+    varicella_arcs = [
+        arc
+        for arc in map_data["arcs"]
+        if str(arc["id"]).startswith("surveillance_varicella_disease_")
+    ]
+    assert varicella_arcs
+    assert all(
+        "CDC NNDSS" in arc["tooltip_text"]
+        and "Source:" in arc["tooltip_text"]
+        and "Limitations:" in arc["tooltip_text"]
+        for arc in varicella_arcs
+    )
     map_region_names = {
         node["name"] for node in map_data["nodes"] if node["entity_type"] == "Region"
     }

@@ -143,7 +143,6 @@ class LiveLiteratureDataProvider:
     def __init__(self, client: EuropePMCClient | None = None) -> None:
         self.client = client or EuropePMCClient()
         self._cache: dict[str, tuple[dict[str, Any], ...]] = {}
-        self._failed_queries: set[str] = set()
 
     def fetch_for_entity(self, entity_name: str, exposure: str = "") -> tuple[dict[str, Any], ...]:
         query = f'"{entity_name}"'
@@ -153,16 +152,7 @@ class LiveLiteratureDataProvider:
         if query in self._cache:
             return self._cache[query]
 
-        if query in self._failed_queries:
-            return ()
-
-        try:
-            results = self.client.search(query, page_size=5)
-        except Exception as exc:  # noqa: BLE001
-            logger.debug("Europe PMC query failed for '%s': %s", query, exc)
-            self._failed_queries.add(query)
-            self._cache[query] = ()
-            return ()
+        results = self.client.search(query, page_size=5)
 
         parsed: list[dict[str, Any]] = []
         for r in results:

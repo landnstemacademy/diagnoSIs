@@ -19,6 +19,11 @@ DEFAULT_TOPIC = (
     "soil contaminants, heat, humidity), visible skin conditions, organisms, "
     "mechanisms, and U.S. regional context."
 )
+VARICELLA_MEASURE = "Varicella disease"
+VARICELLA_MIN_RECORDS = 30
+VARICELLA_MIN_REGIONS = 30
+VARICELLA_EDGE_PREFIX = "surveillance_varicella_disease_"
+VARICELLA_CONNECTION_ID = "chickenpox_varicella_surveillance"
 
 PROMPT = """
 You are building a focused knowledge graph for a research dashboard about
@@ -201,7 +206,15 @@ def generate_local_graph(output: Path) -> None:
     measures = [
         measure
         for measure in counts
-        if counts[measure] >= 100 and len(measure_regions[measure]) >= 40
+        if (
+            counts[measure] >= 100
+            and len(measure_regions[measure]) >= 40
+        )
+        or (
+            measure == VARICELLA_MEASURE
+            and counts[measure] >= VARICELLA_MIN_RECORDS
+            and len(measure_regions[measure]) >= VARICELLA_MIN_REGIONS
+        )
     ]
     if not measures:
         raise SystemExit(
@@ -234,6 +247,26 @@ def generate_local_graph(output: Path) -> None:
         or (
             edge.get("source") not in excluded_measure_ids
             and edge.get("target") not in excluded_measure_ids
+        )
+    ]
+    varicella_measure_id = f"surveillance_{_slug(VARICELLA_MEASURE)}"
+    nodes[:] = [
+        node
+        for node in nodes
+        if not isinstance(node, dict)
+        or node.get("id") != varicella_measure_id
+        or VARICELLA_MEASURE in measures
+    ]
+    edges[:] = [
+        edge
+        for edge in edges
+        if not isinstance(edge, dict)
+        or not (
+            edge.get("id") == VARICELLA_CONNECTION_ID
+            or (
+                isinstance(edge.get("id"), str)
+                and edge["id"].startswith(VARICELLA_EDGE_PREFIX)
+            )
         )
     ]
 
@@ -336,10 +369,7 @@ def generate_local_graph(output: Path) -> None:
                     "target": region_node["id"],
                     "relationship": "reported_in",
                     "evidence_state": "limited",
-                    "summary": (
-                        f"{measure} is represented in the bundled surveillance data for "
-                        f"{state}; this describes reporting, not causation or prevalence."
-                    ),
+                    "summary": _surveillance_summary(measure, state, record),
                     "source_title": source_name or None,
                     "source_url": source.get("endpoint") if isinstance(source, dict) else None,
                     "source_citation": str(record.get("date") or "") or None,
@@ -360,6 +390,59 @@ def generate_local_graph(output: Path) -> None:
             )
             edge_ids.add(edge_id)
 
+    chickenpox_node = next(
+        (
+            node
+            for node in nodes
+            if isinstance(node, dict)
+            and node.get("name") == "Chickenpox"
+            and node.get("entity_type") == "condition"
+        ),
+        None,
+    )
+    varicella_measure_node = node_ids.get(varicella_measure_id)
+    if chickenpox_node is not None and varicella_measure_node is not None:
+        connection_id = VARICELLA_CONNECTION_ID
+        if connection_id not in edge_ids:
+            example = examples[VARICELLA_MEASURE]
+            source_name = str(example.get("source") or "")
+            source = source_catalog.get(source_name, {})
+            period = str(example.get("date") or "the bundled reporting period")
+            edges.append(
+                {
+                    "id": connection_id,
+                    "source": chickenpox_node["id"],
+                    "target": varicella_measure_id,
+                    "relationship": "tracked_by",
+                    "evidence_state": "limited",
+                    "summary": (
+                        "CDC NNDSS publishes provisional weekly case counts for "
+                        "varicella (chickenpox); this is surveillance context, not "
+                        "an individual diagnosis, causation, or prevalence. "
+                        f"The bundled snapshot is {period}."
+                    ),
+                    "source_title": source_name or None,
+                    "source_url": source.get("endpoint")
+                    if isinstance(source, dict)
+                    else None,
+                    "source_citation": period,
+                    "study_type": "Public health surveillance",
+                    "limitations": (
+                        "The bundled extract includes jurisdictions with numeric "
+                        "values only. Flagged or missing jurisdictions are not shown "
+                        "and must not be interpreted as zero. Counts are not "
+                        "population-adjusted and do not indicate individual risk."
+                    ),
+                    "reviewer": None,
+                    "review_date": None,
+                    "review_notes": (
+                        "Generated locally from provisional CDC NNDSS data; "
+                        "surveillance coverage only."
+                    ),
+                }
+            )
+            edge_ids.add(connection_id)
+
     raw["title"] = "Nationwide Environmental Health & Dermatology Knowledge Graph"
     raw["description"] = (
         "Existing evidence relationships augmented with broadly reported U.S. "
@@ -371,6 +454,24 @@ def generate_local_graph(output: Path) -> None:
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(json.dumps(raw, indent=2), encoding="utf-8")
     print(f"Wrote {len(graph.nodes)} nodes and {len(graph.edges)} edges to {output}")
+
+
+def _surveillance_summary(
+    measure: str, state: str, record: dict[str, object]
+) -> str:
+    if measure == VARICELLA_MEASURE and isinstance(record.get("value"), (int, float)):
+        value = float(record["value"])
+        count = f"{value:g}"
+        period = str(record.get("date") or "the bundled reporting period")
+        return (
+            f"CDC NNDSS reports {count} provisional cumulative year-to-date "
+            f"varicella cases for {state} as of {period}. This is a reported "
+            "case count, not causation or prevalence."
+        )
+    return (
+        f"{measure} is represented in the bundled surveillance data for {state}; "
+        "this describes reporting, not causation or prevalence."
+    )
 
 
 def _slug(value: str) -> str:

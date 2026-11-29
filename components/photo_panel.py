@@ -4,10 +4,14 @@ from __future__ import annotations
 
 import hashlib
 import json
-from dataclasses import asdict
+import re
+from dataclasses import asdict, dataclass
 
 import streamlit as st
+from pyvis.network import Network
 
+from components.graph_component import graph_component
+from utils.api.wikimedia_commons import CommonsImage
 from utils.case_pipeline import (
     CaseAnalysisResult,
     CaseAnalysisService,
@@ -15,7 +19,13 @@ from utils.case_pipeline import (
     CaseEvidenceMatch,
     SourceResult,
 )
-from utils.image import UNCERTAIN_LABEL, load_image, model_status
+from utils.image import (
+    CONDITION_NAMES,
+    UNCERTAIN_LABEL,
+    condition_graph_terms,
+    load_image,
+    model_status,
+)
 from utils.models import FetchStatus
 from utils.providers import STATE_ABBRS
 from utils.text import plain_text
@@ -31,19 +41,103 @@ _SYMPTOMS = [
     "Vesicles / blisters",
     "Desquamation (scaling)",
 ]
+_CASE_GRAPH_SCRIPT = """
+network.once("stabilized", function () {
+  network.setOptions({ physics: { enabled: false } });
+  network.fit({ animation: false });
+});
+network.on("selectEdge", function (params) {
+  if (!params.edges || params.edges.length === 0) return;
+  const selectedEdge = edges.get(params.edges[0]);
+  if (!selectedEdge) return;
+  window.parent.postMessage(
+    { type: "graph:edge-click", edgeId: String(selectedEdge.id) },
+    "*"
+  );
+});
+network.on("selectNode", function (params) {
+  if (!params.nodes || params.nodes.length === 0) return;
+  window.parent.postMessage(
+    { type: "graph:node-click", nodeId: String(params.nodes[0]) },
+    "*"
+  );
+});
+"""
+_ENVIRONMENTAL_FACTOR_LABELS = {
+    "extreme_heat": "Extreme ambient heat",
+    "high_humidity": "High relative humidity",
+}
+_CLIMATE_FEATURES = (
+    ("heat", re.compile(r"\b(?:heat|hot|warm|temperature)\b")),
+    ("humidity", re.compile(r"\b(?:humid|humidity|moist|wet)\b")),
+    ("cold", re.compile(r"\b(?:cold|winter|chill)\b")),
+    ("dry", re.compile(r"\b(?:dry|drought|arid)\b")),
+)
+_CASE_GRAPH_CSS = """
+html,
+body {
+  width: 100%;
+  height: 100%;
+  margin: 0 !important;
+  padding: 0 !important;
+  overflow: hidden;
+  background: #2a2a2a !important;
+}
+.card,
+.card-body,
+#mynetwork {
+  margin: 0 !important;
+  padding: 0 !important;
+  border: 0 !important;
+  box-shadow: none !important;
+  background: #2a2a2a !important;
+}
+.card > center {
+  display: none !important;
+}
+#mynetwork {
+  float: none !important;
+}
+"""
 
 
-def _case_signature(context: CaseContext, image_bytes: bytes | None) -> str:
+@dataclass(frozen=True, slots=True)
+class RegionalContextItem:
+    node_id: str
+    label: str
+    details: str
+    environmental_factor_ids: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class RegionalClimateSimilarity:
+    edge_id: str
+    climate_node_id: str
+    climate_label: str
+    matched_features: tuple[str, ...]
+    regional_factors: tuple[str, ...]
+
+
+def _case_signature(
+    context: CaseContext,
+    image_bytes: bytes | None,
+    manual_test_condition: str | None,
+) -> str:
     digest = hashlib.sha256()
     digest.update(json.dumps(asdict(context), sort_keys=True).encode())
     if image_bytes:
         digest.update(hashlib.sha256(image_bytes).digest())
+    digest.update(json.dumps(manual_test_condition).encode())
     return digest.hexdigest()
 
 
-def _extract_search_term(condition_label: str) -> str:
-    cleaned = condition_label.split("(")[0].strip()
-    return cleaned.split("/")[0].strip()
+def _clear_map_graph_focus() -> None:
+    for key in (
+        "map_graph_map_focus_node",
+        "map_graph_focus_node",
+        "map_graph_focus_context",
+    ):
+        st.session_state.pop(key, None)
 
 
 def _format_source_status(source: SourceResult) -> str:
@@ -52,6 +146,147 @@ def _format_source_status(source: SourceResult) -> str:
     if source.status is FetchStatus.EMPTY:
         return f"{source.source}: no records returned"
     return f"{source.source}: unavailable"
+
+
+def _regional_context_items(
+    sources: tuple[SourceResult, ...], region: str | None
+) -> tuple[RegionalContextItem, ...]:
+    if not region:
+        return ()
+    items = []
+    for source_index, source in enumerate(sources):
+        if source.status is not FetchStatus.OK:
+            continue
+        for record_index, record in enumerate(source.records[:2]):
+            reporting_area = getattr(record, "reporting_area", None)
+            record_name = (
+                getattr(record, "pollutant_or_chemical", None)
+                or getattr(record, "unit", None)
+                or "regional record"
+            )
+            details = [
+                f"Source: {plain_text(source.source)}",
+                f"Region: {plain_text(reporting_area or region)}",
+                f"Record: {plain_text(str(record_name))}",
+            ]
+            period = " – ".join(
+                value
+                for value in (
+                    getattr(record, "period_start", None),
+                    getattr(record, "period_end", None),
+                )
+                if value
+            )
+            value = getattr(record, "value", None)
+            unit = getattr(record, "unit", None)
+            if period:
+                details.append(f"Period: {plain_text(period)}")
+            if value is not None:
+                details.append(f"Value: {value}")
+            if unit:
+                details.append(f"Unit: {plain_text(unit)}")
+            quality_notes = getattr(record, "quality_notes", None)
+            if quality_notes:
+                details.append(f"Data note: {plain_text(quality_notes)}")
+            environmental_factor_ids = _matched_environmental_factors(
+                source.source, record
+            )
+            items.append(
+                RegionalContextItem(
+                    node_id=f"regional-context:{source_index}:{record_index}",
+                    label=f"{plain_text(source.source)} · {plain_text(str(record_name))}",
+                    details=" · ".join(details),
+                    environmental_factor_ids=environmental_factor_ids,
+                )
+            )
+    return tuple(items)
+
+
+def _matched_environmental_factors(source: str, record: object) -> tuple[str, ...]:
+    if source != "National Weather Service":
+        return ()
+    factor_ids = []
+    value = getattr(record, "value", None)
+    unit = str(getattr(record, "unit", "")).casefold()
+    if isinstance(value, (int, float)):
+        temperature_f = (
+            float(value)
+            if "f" in unit
+            else float(value) * 9 / 5 + 32
+            if "c" in unit
+            else None
+        )
+        if temperature_f is not None and temperature_f >= 90:
+            factor_ids.append("extreme_heat")
+    quality_notes = str(getattr(record, "quality_notes", "") or "")
+    humidity_match = re.search(r"\bRH:\s*(\d+(?:\.\d+)?)%", quality_notes)
+    if humidity_match and float(humidity_match.group(1)) >= 80:
+        factor_ids.append("high_humidity")
+    return tuple(factor_ids)
+
+
+def _climate_features(node_id: str, label: str) -> frozenset[str]:
+    searchable = f"{node_id.replace('_', ' ')} {label}".casefold()
+    return frozenset(
+        feature for feature, pattern in _CLIMATE_FEATURES if pattern.search(searchable)
+    )
+
+
+def _infer_regional_climate_similarities(
+    matches: tuple[CaseEvidenceMatch, ...],
+    climate_matches: tuple[CaseEvidenceMatch, ...],
+    regional_contexts: tuple[RegionalContextItem, ...],
+    region: str | None,
+) -> tuple[RegionalClimateSimilarity, ...]:
+    if not region:
+        return ()
+
+    regional_features: set[str] = set()
+    regional_factors: set[str] = set()
+    directly_linked_nodes: set[str] = set()
+    for match in climate_matches:
+        if match.source_name.casefold() == region.casefold():
+            factor_id, factor_name = str(match.edge.target_id), match.target_name
+        elif match.target_name.casefold() == region.casefold():
+            factor_id, factor_name = str(match.edge.source_id), match.source_name
+        else:
+            continue
+        directly_linked_nodes.add(factor_id)
+        regional_factors.add(factor_name)
+        regional_features.update(_climate_features(factor_id, factor_name))
+    for item in regional_contexts:
+        for factor_id in item.environmental_factor_ids:
+            factor_name = _ENVIRONMENTAL_FACTOR_LABELS.get(factor_id, factor_id)
+            regional_factors.add(factor_name)
+            regional_features.update(_climate_features(factor_id, factor_name))
+
+    if len(regional_features) < 2:
+        return ()
+
+    similarities: dict[str, RegionalClimateSimilarity] = {}
+    for match in matches:
+        for node_id, label in (
+            (str(match.edge.source_id), match.source_name),
+            (str(match.edge.target_id), match.target_name),
+        ):
+            if (
+                node_id in directly_linked_nodes
+                or "climate" not in f"{node_id} {label}".casefold()
+            ):
+                continue
+            climate_features = _climate_features(node_id, label)
+            if len(climate_features) < 2 or not climate_features.issubset(
+                regional_features
+            ):
+                continue
+            similarities[node_id] = RegionalClimateSimilarity(
+                edge_id=f"regional-climate-similarity:{node_id}",
+                climate_node_id=node_id,
+                climate_label=label,
+                matched_features=tuple(sorted(climate_features)),
+                regional_factors=tuple(sorted(regional_factors)),
+            )
+    return tuple(similarities.values())
 
 
 def render_photo_panel(service: CaseAnalysisService) -> None:
@@ -129,34 +364,45 @@ def render_photo_panel(service: CaseAnalysisService) -> None:
         )
         st.caption(
             "When you analyze, broad region is sent to the selected public regional "
-            "sources and symptom/exposure search terms to Europe PMC. Photo bytes "
-            "are processed by this app, not sent to those data APIs; clinician-entered "
-            "findings are not sent."
+            "sources, symptom/exposure search terms go to Europe PMC, and the "
+            "selected condition label goes to Wikimedia Commons for reference images. "
+            "Photo bytes are processed by this app, not sent to those APIs; "
+            "clinician-entered findings are not sent."
         )
         st.caption(
             "Onset date and location role are shown for clinician review but do not "
             "filter current source results."
         )
 
-    if not model_available:
-        st.info(model_reason)
-    close_up = st.file_uploader(
-        "Skin photo (optional; close-up)",
-        type=_IMAGE_TYPES,
-        key="case_close_up_photo",
-        help="Automated suggestions are limited to the supported skin-photo classes.",
-    )
-    wide = st.file_uploader(
-        "Wider orientation photo (optional)",
-        type=_IMAGE_TYPES,
-        key="case_wide_photo",
-    )
-    if close_up is not None:
+    manual_test_condition = None
+    if model_available:
+        close_up = st.file_uploader(
+            "Skin photo (optional; close-up)",
+            type=_IMAGE_TYPES,
+            key="case_close_up_photo",
+            help="The model analyzes this close-up and returns ranked suggestions.",
+        )
+    else:
+        st.info(model_reason or "Image classification is unavailable.")
+        manual_test_condition = st.selectbox(
+            "Manual condition (test only)",
+            options=tuple(CONDITION_NAMES.values()),
+            index=None,
+            placeholder="Select a supported condition",
+            key="case_manual_test_condition",
+            help=(
+                "Simulates a classifier result to test related evidence and map "
+                "updates. It does not run the image model."
+            ),
+        )
+        close_up = None
+    if manual_test_condition is not None:
+        st.caption(
+            "Manual test only: no photo is analyzed and no model prediction is made."
+        )
+    elif close_up is not None:
         try:
-            preview = [load_image(close_up.getvalue())]
-            if wide is not None:
-                preview.append(load_image(wide.getvalue()))
-            st.image(preview, width=180)
+            st.image(load_image(close_up.getvalue()), width=180)
         except (OSError, ValueError) as error:
             st.warning(f"Could not preview the uploaded photo: {error}")
 
@@ -177,13 +423,18 @@ def render_photo_panel(service: CaseAnalysisService) -> None:
         exposure_history=exposure_history,
         clinician_findings=clinician_findings.strip() or None,
     )
-    image_bytes = close_up.getvalue() if close_up is not None else None
-    signature = _case_signature(context, image_bytes)
+    image_bytes = (
+        close_up.getvalue()
+        if close_up is not None and manual_test_condition is None
+        else None
+    )
+    signature = _case_signature(context, image_bytes, manual_test_condition)
     st.session_state["case_input_signature"] = signature
     stored = st.session_state.get(_RESULT_KEY)
     if isinstance(stored, dict) and stored.get("signature") != signature:
         st.session_state.pop("map_focus_condition", None)
         st.session_state.pop("graph_search_query", None)
+        _clear_map_graph_focus()
         st.session_state["map_region_select_nationwide"] = (
             context.region or "All Mapped Regions"
         )
@@ -200,13 +451,18 @@ def render_photo_panel(service: CaseAnalysisService) -> None:
                 context.exposure_history,
                 context.clinician_findings,
                 image_bytes,
+                manual_test_condition,
             )
         )
         if not has_input:
             st.warning("Add at least one case detail, a broad region, or a skin photo.")
         else:
             with st.spinner("Gathering case-relevant evidence..."):
-                result = service.analyze(context, image_bytes)
+                result = service.analyze(
+                    context,
+                    image_bytes,
+                    manual_test_condition=manual_test_condition,
+                )
             st.session_state[_RESULT_KEY] = {
                 "signature": signature,
                 "result": result,
@@ -214,6 +470,8 @@ def render_photo_panel(service: CaseAnalysisService) -> None:
             st.session_state["map_region_select_nationwide"] = (
                 context.region or "All Mapped Regions"
             )
+            st.session_state.pop("map_focus_condition", None)
+            _clear_map_graph_focus()
             photo_result = result.photo_result
             if photo_result and not photo_result.low_confidence:
                 condition = next(
@@ -225,11 +483,13 @@ def render_photo_panel(service: CaseAnalysisService) -> None:
                     None,
                 )
                 if condition:
-                    term = _extract_search_term(condition)
-                    st.session_state["graph_search_query"] = term
-                    st.session_state["map_focus_condition"] = term
+                    terms = condition_graph_terms(condition)
+                    st.session_state["graph_search_query"] = terms[0]
+                    st.session_state["map_focus_condition"] = terms
             else:
-                focus_term = next((*context.symptoms, *context.exposure_history), None)
+                focus_term = next(
+                    iter((*context.symptoms, *context.exposure_history)), None
+                )
                 if focus_term:
                     st.session_state["graph_search_query"] = focus_term
 
@@ -254,7 +514,8 @@ def render_case_review_status() -> None:
     paper_count = len(result.literature.records)
     st.caption(
         f"{graph_count} graph connection(s) · {paper_count} publication(s) · "
-        f"{sum(len(source.records) for source in result.regional_sources)} regional record(s)"
+        f"{sum(len(source.records) for source in result.regional_sources)} regional record(s) · "
+        f"{len(result.regional_surveillance)} disease-specific regional report(s)"
     )
     st.warning("Case-level decision support requires clinician review.")
     st.caption(
@@ -264,38 +525,788 @@ def render_case_review_status() -> None:
         st.session_state.pop(_RESULT_KEY, None)
         st.session_state.pop("map_focus_condition", None)
         st.session_state.pop("graph_search_query", None)
+        _clear_map_graph_focus()
         st.rerun()
 
 
-def _render_graph_matches(matches: tuple[CaseEvidenceMatch, ...]) -> None:
+def _render_graph_matches(
+    matches: tuple[CaseEvidenceMatch, ...],
+    *,
+    regional_matches: tuple[CaseEvidenceMatch, ...] = (),
+    climate_matches: tuple[CaseEvidenceMatch, ...] = (),
+    regional_contexts: tuple[RegionalContextItem, ...] = (),
+    images: tuple[CommonsImage, ...] = (),
+    selected_condition: str | None = None,
+    selected_region: str | None = None,
+) -> None:
+    all_matches = (*matches, *regional_matches, *climate_matches)
+    climate_similarities = _infer_regional_climate_similarities(
+        all_matches,
+        climate_matches,
+        regional_contexts,
+        selected_region,
+    )
     st.markdown("#### Knowledge graph connections")
-    if not matches:
+    if not all_matches and not regional_contexts and not images:
         st.caption("No matching graph connections were found for the entered terms.")
         return
-    for match in matches[:8]:
-        edge = match.edge
-        with st.container(border=True):
-            st.markdown(
-                f"**{plain_text(match.source_name)}** — "
-                f"*{plain_text(match.relationship)}* → "
-                f"**{plain_text(match.target_name)}**"
+    st.caption(
+        f"{len(all_matches)} evidence connections · {len(images)} external image "
+        f"references · {len(regional_contexts)} regional context records. Hover for "
+        "details or select a connection to inspect its source. Regional records "
+        "and image references are context, not evidence of personal exposure."
+    )
+
+    matches_by_edge = {str(match.edge.id): match for match in all_matches}
+    context_edges: dict[str, tuple[RegionalContextItem, str | None]] = {}
+    context_by_node = {item.node_id: item for item in regional_contexts}
+    factor_contexts: dict[str, list[RegionalContextItem]] = {}
+    for item in regional_contexts:
+        context_edges[f"{item.node_id}:region"] = (item, None)
+        for factor_id in item.environmental_factor_ids:
+            context_edges[f"{item.node_id}:{factor_id}"] = (item, factor_id)
+            factor_contexts.setdefault(factor_id, []).append(item)
+
+    images_by_node = {f"commons-image:{image.page_id}": image for image in images}
+    image_edges = {f"external-image:{image.page_id}": image for image in images}
+    node_labels: dict[str, str] = {}
+    node_matches: dict[str, list[CaseEvidenceMatch]] = {}
+    environmental_node_ids = {
+        factor_id
+        for item in regional_contexts
+        for factor_id in item.environmental_factor_ids
+    }
+    for match in climate_matches:
+        if selected_region:
+            if match.source_name.casefold() == selected_region.casefold():
+                environmental_node_ids.add(str(match.edge.target_id))
+            elif match.target_name.casefold() == selected_region.casefold():
+                environmental_node_ids.add(str(match.edge.source_id))
+    environmental_node_ids.update(
+        similarity.climate_node_id for similarity in climate_similarities
+    )
+    for match in all_matches:
+        for node_id, label in (
+            (str(match.edge.source_id), match.source_name),
+            (str(match.edge.target_id), match.target_name),
+        ):
+            node_labels[node_id] = label
+            node_matches.setdefault(node_id, []).append(match)
+    node_labels.update({item.node_id: item.label for item in regional_contexts})
+    node_labels.update(
+        {
+            factor_id: _ENVIRONMENTAL_FACTOR_LABELS[factor_id]
+            for factor_id in factor_contexts
+            if factor_id in _ENVIRONMENTAL_FACTOR_LABELS
+        }
+    )
+    node_labels.update(
+        {
+            node_id: f"Image {index}"
+            for index, node_id in enumerate(images_by_node, start=1)
+        }
+    )
+    if selected_condition:
+        condition_terms = {
+            term.casefold() for term in condition_graph_terms(selected_condition)
+        }
+        condition_node_id = next(
+            (
+                node_id
+                for node_id, label in node_labels.items()
+                if label.casefold() in condition_terms
+            ),
+            "case-selected-condition",
+        )
+        node_labels.setdefault(condition_node_id, selected_condition)
+    else:
+        condition_node_id = None
+    region_node_id = next(
+        (
+            node_id
+            for node_id, label in node_labels.items()
+            if selected_region and label.casefold() == selected_region.casefold()
+        ),
+        f"case-region:{selected_region.casefold()}" if selected_region else None,
+    )
+    if selected_region and region_node_id:
+        node_labels.setdefault(region_node_id, selected_region)
+
+    edge_labels = {
+        edge_id: _case_edge_label(match) for edge_id, match in matches_by_edge.items()
+    }
+    edge_labels.update(
+        {
+            edge_id: (
+                f"{item.label} — "
+                f"{'regional context' if factor_id is None else _ENVIRONMENTAL_FACTOR_LABELS.get(factor_id, factor_id)}"
             )
-            st.caption(edge.evidence_state.label)
-            if edge.summary:
-                st.write(plain_text(edge.summary))
-            if edge.source_title and edge.source_url:
-                st.markdown(f"[{plain_text(edge.source_title)}]({edge.source_url})")
-            elif edge.source_title:
-                st.caption(plain_text(edge.source_title))
-            elif edge.source_citation:
-                st.caption(plain_text(edge.source_citation))
+            for edge_id, (item, factor_id) in context_edges.items()
+        }
+    )
+    edge_labels.update(
+        {
+            edge_id: f"External reference — {plain_text(image.title)}"
+            for edge_id, image in image_edges.items()
+        }
+    )
+    climate_similarity_edges = {
+        similarity.edge_id: similarity for similarity in climate_similarities
+    }
+    edge_labels.update(
+        {
+            edge_id: (
+                f"{plain_text(selected_region or 'Region')} — similar climate "
+                f"→ {plain_text(similarity.climate_label)}"
+            )
+            for edge_id, similarity in climate_similarity_edges.items()
+        }
+    )
+    for similarity in climate_similarities:
+        node_labels.setdefault(similarity.climate_node_id, similarity.climate_label)
+    valid_node_ids = set(node_labels)
+
+    click = None
+    graph_column, info_column = st.columns((1.45, 1))
+    with graph_column:
+        click = graph_component(
+            _build_case_network(
+                all_matches,
+                regional_contexts=regional_contexts,
+                related_images=images,
+                selected_condition=selected_condition,
+                selected_region=selected_region,
+                environmental_node_ids=environmental_node_ids,
+                climate_similarities=climate_similarities,
+            ),
+            height=390,
+            key="case_evidence_network",
+        )
+    if click and click.get("clickedAt") != st.session_state.get(
+        "case_evidence_last_click"
+    ):
+        st.session_state["case_evidence_last_click"] = click.get("clickedAt")
+        clicked_edge = click.get("edgeId")
+        clicked_node = click.get("nodeId")
+        if isinstance(clicked_edge, str) and clicked_edge in edge_labels:
+            st.session_state["case_graph_selection"] = {
+                "kind": "edge",
+                "id": clicked_edge,
+            }
+            st.session_state["case_graph_edge_select"] = clicked_edge
+        elif isinstance(clicked_node, str) and clicked_node in valid_node_ids:
+            st.session_state["case_graph_selection"] = {
+                "kind": "node",
+                "id": clicked_node,
+            }
+            st.session_state["case_graph_edge_select"] = None
+
+    selection = st.session_state.get("case_graph_selection")
+    if (
+        not isinstance(selection, dict)
+        or selection.get("kind")
+        not in {
+            "edge",
+            "node",
+        }
+        or (selection.get("kind") == "edge" and selection.get("id") not in edge_labels)
+        or (
+            selection.get("kind") == "node"
+            and selection.get("id") not in valid_node_ids
+        )
+    ):
+        if matches_by_edge:
+            selection = {"kind": "edge", "id": next(iter(matches_by_edge))}
+        elif regional_contexts:
+            selection = {"kind": "node", "id": regional_contexts[0].node_id}
+        elif images_by_node:
+            selection = {"kind": "node", "id": next(iter(images_by_node))}
+        elif region_node_id:
+            selection = {"kind": "node", "id": region_node_id}
+        elif condition_node_id:
+            selection = {"kind": "node", "id": condition_node_id}
+        else:
+            selection = None
+        st.session_state["case_graph_selection"] = selection
+
+    if st.session_state.get("case_graph_edge_select") not in edge_labels:
+        selected_edge = (
+            selection.get("id")
+            if isinstance(selection, dict) and selection.get("kind") == "edge"
+            else None
+        )
+        st.session_state["case_graph_edge_select"] = selected_edge
+    with info_column:
+        st.markdown("#### Connection details")
+        if edge_labels:
+            selected_edge = st.selectbox(
+                "Inspect a connection",
+                options=list(edge_labels),
+                index=None,
+                format_func=lambda edge_id: edge_labels[edge_id],
+                key="case_graph_edge_select",
+                placeholder="Select a connection",
+            )
+            if selected_edge:
+                selection = {"kind": "edge", "id": selected_edge}
+                st.session_state["case_graph_selection"] = selection
+
+        if not isinstance(selection, dict):
+            st.caption("Select a node or connection in the graph to inspect it.")
+        else:
+            with st.container(border=True):
+                _render_case_graph_details(
+                    selection,
+                    matches_by_edge=matches_by_edge,
+                    context_edges=context_edges,
+                    context_by_node=context_by_node,
+                    factor_contexts=factor_contexts,
+                    images_by_node=images_by_node,
+                    image_edges=image_edges,
+                    climate_similarity_edges=climate_similarity_edges,
+                    node_labels=node_labels,
+                    node_matches=node_matches,
+                    regional_contexts=regional_contexts,
+                    region_node_id=region_node_id,
+                    selected_region=selected_region,
+                    environmental_node_ids=environmental_node_ids,
+                )
+
+
+def _render_case_graph_details(
+    selection: dict[str, str],
+    *,
+    matches_by_edge: dict[str, CaseEvidenceMatch],
+    context_edges: dict[str, tuple[RegionalContextItem, str | None]],
+    context_by_node: dict[str, RegionalContextItem],
+    factor_contexts: dict[str, list[RegionalContextItem]],
+    images_by_node: dict[str, CommonsImage],
+    image_edges: dict[str, CommonsImage],
+    climate_similarity_edges: dict[str, RegionalClimateSimilarity],
+    node_labels: dict[str, str],
+    node_matches: dict[str, list[CaseEvidenceMatch]],
+    regional_contexts: tuple[RegionalContextItem, ...],
+    region_node_id: str | None,
+    selected_region: str | None,
+    environmental_node_ids: set[str],
+) -> None:
+    selected_id = selection["id"]
+    if selection["kind"] == "edge":
+        if selected_id in matches_by_edge:
+            _render_evidence_detail(matches_by_edge[selected_id])
+        elif selected_id in context_edges:
+            item, factor_id = context_edges[selected_id]
+            if factor_id:
+                st.markdown(
+                    f"**{plain_text(item.label)}** — forecast context for "
+                    f"**{_ENVIRONMENTAL_FACTOR_LABELS.get(factor_id, factor_id)}**"
+                )
+                st.write(plain_text(item.details))
+                st.caption(
+                    "This broad forecast threshold is contextual only. It does not "
+                    "establish personal exposure, health risk, or causation."
+                )
             else:
-                st.caption("No source citation is recorded.")
+                _render_regional_context_detail(item)
+        elif selected_id in image_edges:
+            _render_image_detail(image_edges[selected_id])
+        elif selected_id in climate_similarity_edges:
+            _render_climate_similarity_detail(
+                climate_similarity_edges[selected_id],
+                region=selected_region,
+                related_matches=node_matches.get(
+                    climate_similarity_edges[selected_id].climate_node_id, []
+                ),
+            )
+        return
+
+    if selected_id in images_by_node:
+        _render_image_detail(images_by_node[selected_id])
+        return
+    if selected_id in context_by_node:
+        _render_regional_context_detail(context_by_node[selected_id])
+        return
+    if selected_id == region_node_id:
+        st.markdown(f"**{plain_text(selected_region or 'Selected region')}**")
+        st.caption(
+            "Regional records are linked to this place, not to an individual's "
+            "exposure or diagnosis."
+        )
+        if regional_contexts:
+            for item in regional_contexts:
+                with st.expander(plain_text(item.label), expanded=False):
+                    st.write(plain_text(item.details))
+        related_matches = node_matches.get(selected_id, [])
+        if related_matches:
+            _render_related_graph_matches(related_matches)
+        return
+
+    label = node_labels.get(selected_id, selected_id)
+    st.markdown(f"**{plain_text(label)}**")
+    if selected_id in factor_contexts or selected_id in environmental_node_ids:
+        st.caption(
+            "Regional environmental-factor node. Its links to conditions are "
+            "source-backed knowledge-graph claims; forecast context does not prove "
+            "individual exposure."
+        )
+        for item in factor_contexts.get(selected_id, []):
+            with st.expander(plain_text(item.label), expanded=False):
+                st.write(plain_text(item.details))
+    related_matches = node_matches.get(selected_id, [])
+    if related_matches:
+        _render_related_graph_matches(related_matches)
+    elif selected_id not in factor_contexts:
+        st.caption("No additional source details are recorded for this node.")
+
+
+def _render_regional_context_detail(item: RegionalContextItem) -> None:
+    st.markdown(f"**{plain_text(item.label)}**")
+    st.write(plain_text(item.details))
+    st.caption(
+        "This public record is associated with the selected region. It does not "
+        "establish personal exposure or a condition relationship."
+    )
+
+
+def _render_image_detail(image: CommonsImage) -> None:
+    st.image(image.thumbnail_url, width=140)
+    st.markdown(f"[{plain_text(image.title)}]({image.page_url})")
+    st.caption(f"By {plain_text(image.creator or 'Creator not listed')}")
+    if image.license_url:
+        st.markdown(f"[{plain_text(image.license_name)}]({image.license_url})")
+    else:
+        st.caption(plain_text(image.license_name))
+    st.caption("External reference only; not a classifier result or medical evidence.")
+
+
+def _render_climate_similarity_detail(
+    similarity: RegionalClimateSimilarity,
+    *,
+    region: str | None,
+    related_matches: list[CaseEvidenceMatch],
+) -> None:
+    st.markdown(
+        f"**{plain_text(region or 'Selected region')}** has climate features "
+        f"similar to **{plain_text(similarity.climate_label)}**."
+    )
+    st.caption(
+        "Heuristic match based on shared regional features: "
+        f"{', '.join(similarity.matched_features)}."
+    )
+    st.write(
+        "Regional factors: "
+        + ", ".join(plain_text(item) for item in similarity.regional_factors)
+    )
+    st.caption(
+        "This exploratory similarity is not a measured climate classification, "
+        "disease-incidence estimate, or causal relationship."
+    )
+    if related_matches:
+        _render_related_graph_matches(related_matches)
+
+
+def _render_related_graph_matches(
+    matches: list[CaseEvidenceMatch],
+) -> None:
+    st.caption("Connected knowledge-graph evidence")
+    for match in matches[:4]:
+        with st.expander(_case_edge_label(match), expanded=False):
+            _render_evidence_detail(match)
+
+
+def _render_evidence_detail(match: CaseEvidenceMatch) -> None:
+    edge = match.edge
+    st.markdown(
+        f"**{plain_text(match.source_name)}** — "
+        f"*{plain_text(match.relationship)}* → "
+        f"**{plain_text(match.target_name)}**"
+    )
+    st.caption(
+        f"{edge.evidence_state.label} · "
+        f"{plain_text(edge.study_type or 'Source-backed evidence')}"
+    )
+    if edge.summary:
+        st.write(plain_text(edge.summary))
+    if edge.source_title and edge.source_url:
+        st.markdown(f"[{plain_text(edge.source_title)}]({edge.source_url})")
+    elif edge.source_title or edge.source_citation:
+        st.caption(plain_text(edge.source_title or edge.source_citation or ""))
+    else:
+        st.caption("No source citation is recorded.")
+    if edge.supporting_text or edge.limitations:
+        with st.expander("Supporting details", expanded=False):
             if edge.supporting_text:
-                with st.expander("Supporting passage", expanded=False):
-                    st.write(plain_text(edge.supporting_text))
+                st.markdown("**Supporting passage**")
+                st.write(plain_text(edge.supporting_text))
             if edge.limitations:
-                st.caption(f"Limitations: {plain_text(edge.limitations)}")
+                st.markdown("**Limitations**")
+                st.write(plain_text(edge.limitations))
+
+
+def _case_edge_label(match: CaseEvidenceMatch) -> str:
+    return (
+        f"{plain_text(match.source_name)} — "
+        f"{plain_text(match.relationship)} → {plain_text(match.target_name)}"
+    )
+
+
+def _build_case_network(
+    matches: tuple[CaseEvidenceMatch, ...],
+    *,
+    regional_contexts: tuple[RegionalContextItem, ...] = (),
+    related_images: tuple[CommonsImage, ...] = (),
+    selected_condition: str | None = None,
+    selected_region: str | None = None,
+    environmental_node_ids: set[str] | None = None,
+    climate_similarities: tuple[RegionalClimateSimilarity, ...] = (),
+) -> str:
+    network = Network(
+        height="390px",
+        width="100%",
+        directed=True,
+        bgcolor="#2a2a2a",
+        font_color="#ffffff",
+        cdn_resources="in_line",
+    )
+    network.set_options(
+        """
+        {
+          "physics": {
+            "enabled": true,
+            "barnesHut": {"gravitationalConstant": -4500, "springLength": 130},
+            "stabilization": {"enabled": true, "iterations": 120}
+          },
+          "edges": {
+            "smooth": {"enabled": true, "type": "continuous"},
+            "font": {
+              "size": 10,
+              "align": "middle",
+              "face": "Poppins, Segoe UI, sans-serif",
+              "color": "#e5e7eb",
+              "strokeWidth": 3,
+              "strokeColor": "#2a2a2a"
+            }
+          },
+          "interaction": {"hover": true, "tooltipDelay": 100},
+          "nodes": {
+            "font": {
+              "size": 12,
+              "face": "Poppins, Segoe UI, sans-serif",
+              "color": "#ffffff",
+              "strokeWidth": 0
+            },
+            "shape": "dot",
+            "borderWidth": 2
+          }
+        }
+        """
+    )
+    nodes: set[str] = set()
+    node_labels: dict[str, str] = {}
+    region_node_ids: set[str] = set()
+    environmental_node_ids = set(environmental_node_ids or ())
+    environmental_node_ids.update(
+        similarity.climate_node_id for similarity in climate_similarities
+    )
+    for match in matches:
+        edge = match.edge
+        for node_id, label in (
+            (str(edge.source_id), match.source_name),
+            (str(edge.target_id), match.target_name),
+        ):
+            clean_label = plain_text(label)
+            node_labels[node_id] = clean_label
+            if selected_region and clean_label.casefold() == selected_region.casefold():
+                region_node_ids.add(node_id)
+            if node_id not in nodes:
+                nodes.add(node_id)
+                is_region = node_id in region_node_ids
+                is_environmental_factor = (
+                    node_id in environmental_node_ids
+                    or node_id in _ENVIRONMENTAL_FACTOR_LABELS
+                )
+                network.add_node(
+                    node_id,
+                    label=clean_label,
+                    title=clean_label,
+                    color={
+                        "background": (
+                            "#0f766e"
+                            if is_region
+                            else "#4338a8"
+                            if is_environmental_factor
+                            else "#344054"
+                        ),
+                        "border": (
+                            "#5eead4"
+                            if is_region
+                            else "#a5b4fc"
+                            if is_environmental_factor
+                            else "#98a2b3"
+                        ),
+                        "highlight": {
+                            "background": (
+                                "#115e59"
+                                if is_region
+                                else "#3730a3"
+                                if is_environmental_factor
+                                else "#475467"
+                            ),
+                            "border": (
+                                "#99f6e4"
+                                if is_region
+                                else "#c7d2fe"
+                                if is_environmental_factor
+                                else "#d0d5dd"
+                            ),
+                        },
+                    },
+                    shape=(
+                        "box"
+                        if is_region
+                        else "diamond"
+                        if is_environmental_factor
+                        else "dot"
+                    ),
+                    size=18,
+                )
+        tooltip = (
+            f"{_case_edge_label(match)}\n"
+            f"{plain_text(edge.summary or '')}\n"
+            f"{plain_text(edge.source_title or edge.source_citation or 'No citation')}"
+        )
+        network.add_edge(
+            str(edge.source_id),
+            str(edge.target_id),
+            id=str(edge.id),
+            label=plain_text(match.relationship),
+            title=tooltip,
+            color=edge.evidence_state.color,
+            dashes=edge.evidence_state.is_dashed,
+            width=1.5,
+            arrows="to",
+        )
+    condition_node_id = None
+    if selected_condition:
+        condition_terms = {
+            term.casefold() for term in condition_graph_terms(selected_condition)
+        }
+        condition_node_id = next(
+            (
+                node_id
+                for node_id, label in node_labels.items()
+                if label.casefold() in condition_terms
+            ),
+            "case-selected-condition",
+        )
+        if condition_node_id not in nodes:
+            nodes.add(condition_node_id)
+            network.add_node(
+                condition_node_id,
+                label=plain_text(selected_condition),
+                title=f"Selected condition: {plain_text(selected_condition)}",
+                color={
+                    "background": "#166534",
+                    "border": "#4ade80",
+                    "highlight": {"background": "#14532d", "border": "#86efac"},
+                },
+                shape="dot",
+                size=20,
+            )
+        for index, image in enumerate(related_images, start=1):
+            image_node_id = f"commons-image:{image.page_id}"
+            network.add_node(
+                image_node_id,
+                label=f"Image {index}",
+                title=(
+                    f"{plain_text(image.title)}. "
+                    f"By {plain_text(image.creator or 'creator not listed')}. "
+                    f"License: {plain_text(image.license_name)}. "
+                    f"License details: {plain_text(image.license_url or 'not supplied')}. "
+                    f"Source: {plain_text(image.page_url)}. "
+                    "External reference image, not diagnostic evidence."
+                ),
+                shape="image",
+                image=image.thumbnail_url,
+                size=32,
+            )
+            network.add_edge(
+                condition_node_id,
+                image_node_id,
+                id=f"external-image:{image.page_id}",
+                label="reference image",
+                title=(
+                    "External Wikimedia Commons image reference; not a classifier "
+                    "output or scientific evidence."
+                ),
+                color="#64748b",
+                dashes=True,
+                arrows="to",
+            )
+    if selected_region and (regional_contexts or climate_similarities):
+        region_node_id = next(
+            (
+                node_id
+                for node_id, label in node_labels.items()
+                if label.casefold() == selected_region.casefold()
+            ),
+            f"case-region:{selected_region.casefold()}",
+        )
+        if region_node_id not in nodes:
+            nodes.add(region_node_id)
+            network.add_node(
+                region_node_id,
+                label=plain_text(selected_region),
+                title=f"Regional lookup target: {plain_text(selected_region)}",
+                color={
+                    "background": "#0f766e",
+                    "border": "#5eead4",
+                    "highlight": {"background": "#115e59", "border": "#99f6e4"},
+                },
+                shape="box",
+                size=18,
+            )
+        for item in regional_contexts:
+            network.add_node(
+                item.node_id,
+                label=plain_text(item.label[:36]),
+                title=plain_text(item.details),
+                color={
+                    "background": "#854d0e",
+                    "border": "#facc15",
+                    "highlight": {"background": "#713f12", "border": "#fde047"},
+                },
+                shape="hexagon",
+                size=16,
+            )
+            network.add_edge(
+                region_node_id,
+                item.node_id,
+                id=f"{item.node_id}:region",
+                label="regional context",
+                title=(
+                    "This public record is associated with the selected region; "
+                    "it does not establish personal exposure or a condition link."
+                ),
+                color="#64748b",
+                dashes=True,
+                arrows="to",
+            )
+            for factor_id in item.environmental_factor_ids:
+                factor_label = _ENVIRONMENTAL_FACTOR_LABELS.get(factor_id)
+                if factor_label is None:
+                    continue
+                if factor_id not in nodes:
+                    nodes.add(factor_id)
+                    node_labels[factor_id] = factor_label
+                    network.add_node(
+                        factor_id,
+                        label=factor_label,
+                        title=(f"Knowledge-graph environmental factor: {factor_label}"),
+                        color={
+                            "background": "#4338a8",
+                            "border": "#a5b4fc",
+                            "highlight": {
+                                "background": "#3730a3",
+                                "border": "#c7d2fe",
+                            },
+                        },
+                        shape="diamond",
+                        size=19,
+                    )
+                network.add_edge(
+                    item.node_id,
+                    factor_id,
+                    id=f"{item.node_id}:{factor_id}",
+                    label="forecast context",
+                    title=(
+                        "NWS forecast context meets a broad environmental-factor "
+                        "threshold. It does not establish personal exposure, risk, "
+                        "or causation."
+                    ),
+                    color="#a5b4fc",
+                    dashes=True,
+                    arrows="to",
+                )
+        for similarity in climate_similarities:
+            if similarity.climate_node_id not in nodes:
+                nodes.add(similarity.climate_node_id)
+                network.add_node(
+                    similarity.climate_node_id,
+                    label=plain_text(similarity.climate_label),
+                    title="Heuristic climate similarity concept",
+                    color={
+                        "background": "#4338a8",
+                        "border": "#a5b4fc",
+                        "highlight": {
+                            "background": "#3730a3",
+                            "border": "#c7d2fe",
+                        },
+                    },
+                    shape="diamond",
+                    size=19,
+                )
+            network.add_edge(
+                region_node_id,
+                similarity.climate_node_id,
+                id=similarity.edge_id,
+                label="similar climate",
+                title=(
+                    "Heuristic similarity based on shared regional features: "
+                    f"{', '.join(similarity.matched_features)}. This is not a "
+                    "direct disease association or a causal claim."
+                ),
+                color="#facc15",
+                dashes=True,
+                arrows="to",
+            )
+    html = network.generate_html().replace(
+        "border: 1px solid lightgray;", "border: 0;", 1
+    )
+    html = html.replace("</head>", f"<style>{_CASE_GRAPH_CSS}</style></head>", 1)
+    return html.replace(
+        "return network;",
+        f"{_CASE_GRAPH_SCRIPT}\nreturn network;",
+        1,
+    )
+
+
+def _render_regional_surveillance(
+    matches: tuple[CaseEvidenceMatch, ...],
+) -> None:
+    if not matches:
+        return
+    regions = {match.target_name for match in matches}
+    period = next(
+        (match.edge.time_period for match in matches if match.edge.time_period),
+        "the bundled reporting period",
+    )
+    with st.expander(
+        f"CDC varicella surveillance · {len(regions)} jurisdictions",
+        expanded=False,
+    ):
+        st.caption(
+            f"Provisional cumulative year-to-date counts ({plain_text(period)}), "
+            "not rates, diagnoses, or individual risk. Flagged or missing "
+            "jurisdictions are omitted, not zero."
+        )
+        st.dataframe(
+            [
+                {
+                    "Jurisdiction": plain_text(match.target_name),
+                    "CDC report": plain_text(match.edge.summary or ""),
+                }
+                for match in matches
+            ],
+            hide_index=True,
+            height=min(360, max(120, 38 + 35 * len(matches))),
+            width="stretch",
+        )
+        source = matches[0].edge
+        if source.source_title and source.source_url:
+            st.markdown(f"[{plain_text(source.source_title)}]({source.source_url})")
+        if source.limitations:
+            st.caption(f"Limitations: {plain_text(source.limitations)}")
 
 
 def _paper_claim_summaries(
@@ -321,51 +1332,48 @@ def _paper_claim_summaries(
 def _render_literature(
     source: SourceResult, graph_matches: tuple[CaseEvidenceMatch, ...]
 ) -> None:
-    st.markdown("#### Related publications")
+    st.markdown(f"#### Related publications · {len(source.records)}")
     if source.status is not FetchStatus.OK:
         st.caption(source.message or _format_source_status(source))
         return
     for paper in source.records[:5]:
         title = plain_text(str(paper.get("title") or "Untitled publication"))
-        st.markdown(f"**{title}**")
-        details = " · ".join(
-            plain_text(str(value))
-            for value in (
-                paper.get("authorString"),
-                paper.get("journalTitle"),
-                paper.get("pubYear"),
-            )
-            if value
-        )
-        if details:
-            st.caption(details)
-        if paper.get("doi"):
-            doi = plain_text(str(paper["doi"]))
-            st.markdown(f"[doi:{doi}](https://doi.org/{doi})")
-        elif paper.get("pmid"):
-            st.markdown(
-                f"[PubMed PMID {paper['pmid']}]"
-                f"(https://pubmed.ncbi.nlm.nih.gov/{paper['pmid']}/)"
-            )
-        summaries = _paper_claim_summaries(paper, graph_matches)
-        if summaries:
-            st.caption("Related knowledge-graph summaries")
-            for match in summaries[:3]:
-                st.write(
-                    f"**{match.edge.evidence_state.label}:** "
-                    f"{plain_text(match.edge.summary or '')}"
+        with st.expander(title, expanded=False):
+            details = " · ".join(
+                plain_text(str(value))
+                for value in (
+                    paper.get("authorString"),
+                    paper.get("journalTitle"),
+                    paper.get("pubYear"),
                 )
-        abstract = plain_text(str(paper.get("abstractText") or ""))
-        if abstract:
-            if not summaries:
-                preview = abstract[:420].rsplit(" ", 1)[0]
-                st.caption(
-                    "No extracted graph summary is available; plain-text abstract preview:"
+                if value
+            )
+            if details:
+                st.caption(details)
+            if paper.get("doi"):
+                doi = plain_text(str(paper["doi"]))
+                st.markdown(f"[doi:{doi}](https://doi.org/{doi})")
+            elif paper.get("pmid"):
+                st.markdown(
+                    f"[PubMed PMID {paper['pmid']}]"
+                    f"(https://pubmed.ncbi.nlm.nih.gov/{paper['pmid']}/)"
                 )
-                st.write(f"{preview}…" if len(abstract) > len(preview) else preview)
-            with st.expander("Full abstract (plain text)", expanded=False):
-                st.write(abstract)
-        st.divider()
+            summaries = _paper_claim_summaries(paper, graph_matches)
+            if summaries:
+                st.caption("Related knowledge-graph evidence")
+                for match in summaries[:3]:
+                    st.caption(
+                        f"{match.edge.evidence_state.label}: "
+                        f"{plain_text(match.edge.summary or '')}"
+                    )
+            abstract = plain_text(str(paper.get("abstractText") or ""))
+            if abstract:
+                if not summaries:
+                    preview = abstract[:420].rsplit(" ", 1)[0]
+                    st.caption("No extracted graph summary; abstract preview:")
+                    st.write(f"{preview}…" if len(abstract) > len(preview) else preview)
+                with st.expander("Full abstract (plain text)", expanded=False):
+                    st.write(abstract)
 
 
 def _render_regional_sources(sources: tuple[SourceResult, ...]) -> None:
@@ -475,9 +1483,31 @@ def render_case_results() -> None:
     _render_case_context_for_review()
 
     if result.photo_result is not None:
-        st.markdown("#### Skin-photo suggestions")
         photo = result.photo_result
-        if photo.status is not FetchStatus.OK:
+        heading = (
+            "Manual condition test"
+            if photo.is_manual_test
+            else "Skin-photo suggestions"
+        )
+        st.markdown(f"#### {heading}")
+        if photo.is_manual_test:
+            selected = next(
+                (
+                    suggestion
+                    for suggestion in photo.suggestions
+                    if not suggestion.is_uncertain
+                ),
+                None,
+            )
+            if selected:
+                st.info(
+                    f"Selected condition: {selected.condition}. No image model was run."
+                )
+            st.caption(
+                "This tests condition-linked evidence and map updates only; it is "
+                "not an image prediction or diagnosis."
+            )
+        elif photo.status is not FetchStatus.OK:
             st.info(photo.message or "Image suggestions are unavailable.")
         else:
             if photo.low_confidence:
@@ -503,9 +1533,63 @@ def render_case_results() -> None:
                 "evidence or exports."
             )
 
+    selected_condition = None
+    photo = result.photo_result
+    if photo and photo.status is FetchStatus.OK and not photo.low_confidence:
+        suggestion = next(
+            (item for item in photo.suggestions if not item.is_uncertain),
+            None,
+        )
+        selected_condition = suggestion.condition if suggestion else None
+    related_image_source = result.related_images
+    related_images = (
+        tuple(
+            record
+            for record in related_image_source.records
+            if isinstance(record, CommonsImage)
+        )
+        if related_image_source and related_image_source.status is FetchStatus.OK
+        else ()
+    )
+    if related_image_source and related_image_source.status is FetchStatus.UNAVAILABLE:
+        st.caption(
+            related_image_source.message
+            or "External reference images are currently unavailable."
+        )
+    region_value = st.session_state.get("case_region")
+    selected_region = (
+        region_value
+        if isinstance(region_value, str) and region_value != "Not specified"
+        else None
+    )
+    regional_matches = tuple(
+        match
+        for match in result.regional_surveillance
+        if selected_region
+        and selected_region.casefold()
+        in {match.source_name.casefold(), match.target_name.casefold()}
+    )
+    regional_contexts = _regional_context_items(
+        result.regional_sources, selected_region
+    )
     if result.graph_message:
         st.caption(result.graph_message)
-    _render_graph_matches(result.graph_matches)
+    _render_graph_matches(
+        result.graph_matches,
+        regional_matches=regional_matches,
+        climate_matches=tuple(
+            match
+            for match in result.regional_climate_matches
+            if selected_region
+            and selected_region.casefold()
+            in {match.source_name.casefold(), match.target_name.casefold()}
+        ),
+        regional_contexts=regional_contexts,
+        images=related_images,
+        selected_condition=selected_condition,
+        selected_region=selected_region,
+    )
+    _render_regional_surveillance(result.regional_surveillance)
     st.caption(
         "Publication search matches are not reviewed claims or proof of a "
         "relationship; inspect each source."

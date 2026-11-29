@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import math
 import sqlite3
+from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import replace
 
@@ -36,59 +37,58 @@ from utils.providers import STATE_ABBRS
 NWS_CACHE_TTL_SECONDS = 900
 NWS_MAX_WORKERS = 8
 GRAPH_INSET_MAX_EDGES = 24
+MAP_NODE_CLICK_SCRIPT = """
+network.on("selectNode", function (params) {
+  if (!params.nodes || params.nodes.length === 0) return;
+  window.parent.postMessage(
+    { type: "graph:node-click", nodeId: String(params.nodes[0]) },
+    "*"
+  );
+});
+"""
+TERRITORY_REGION_NAMES = frozenset(
+    {"guam", "puerto rico", "virgin islands", "u.s. virgin islands"}
+)
 
 
-def _filter_data_for_condition(
-    data: KnowledgeGraphData, condition: str
-) -> KnowledgeGraphData | None:
-    """Return the condition's directly related evidence and geographic links."""
-    term = condition.strip().casefold()
-    if not term:
-        return None
+def _is_mapped_region(name: str) -> bool:
+    key = name.casefold()
+    return key in STATE_ABBRS or key in TERRITORY_REGION_NAMES
 
-    condition_nodes = [
-        node for node in data.nodes if node.entity_type == EntityType.CONDITION
-    ]
-    exact_matches = [
-        node
-        for node in condition_nodes
-        if term == node.name.casefold()
-        or term in {alias.casefold() for alias in node.aliases}
-    ]
-    if not exact_matches:
-        exact_matches = [
-            node
-            for node in condition_nodes
-            if term in node.name.casefold() or node.name.casefold() in term
-        ]
-    if len(exact_matches) != 1:
-        return None
 
-    condition_id = exact_matches[0].id
+def _filter_data_for_node(
+    data: KnowledgeGraphData, focus_id: NodeId
+) -> KnowledgeGraphData:
+    """Keep a node's direct evidence and regional links through one-hop neighbors."""
+    return _filter_data_for_nodes(data, {focus_id})
+
+
+def _filter_data_for_nodes(
+    data: KnowledgeGraphData, focus_ids: set[NodeId]
+) -> KnowledgeGraphData:
+    """Keep direct evidence for one or more focused nodes and linked regions."""
     direct_edges = [
         edge
         for edge in data.edges
-        if edge.source_id == condition_id or edge.target_id == condition_id
+        if edge.source_id in focus_ids or edge.target_id in focus_ids
     ]
     neighbor_ids = {
-        edge.target_id if edge.source_id == condition_id else edge.source_id
+        edge.target_id if edge.source_id in focus_ids else edge.source_id
         for edge in direct_edges
     }
-    region_ids = {
-        node.id for node in data.nodes if node.entity_type == EntityType.REGION
+    mapped_region_ids = {
+        node.id
+        for node in data.nodes
+        if node.entity_type == EntityType.REGION and _is_mapped_region(node.name)
     }
     geographic_edges = [
         edge
         for edge in data.edges
         if (edge.source_id in neighbor_ids or edge.target_id in neighbor_ids)
-        and (
-            edge.source_id in region_ids
-            or edge.target_id in region_ids
-            or get_state_centroid(edge.region or "") is not None
-        )
+        and (edge.source_id in mapped_region_ids or edge.target_id in mapped_region_ids)
     ]
     selected_edges = list(dict.fromkeys([*direct_edges, *geographic_edges]))
-    selected_node_ids = {condition_id}
+    selected_node_ids = set(focus_ids)
     for edge in selected_edges:
         selected_node_ids.update((edge.source_id, edge.target_id))
 
@@ -97,6 +97,92 @@ def _filter_data_for_condition(
         nodes=tuple(node for node in data.nodes if node.id in selected_node_ids),
         edges=tuple(selected_edges),
     )
+
+
+def _fit_region_view(region_names: list[str]) -> tuple[float, float, float] | None:
+    """Return a padded center and zoom that fits mapped regions in the map viewport."""
+    coordinates = [
+        centroid
+        for name in region_names
+        if (centroid := get_state_centroid(name)) is not None
+    ]
+    if not coordinates:
+        return None
+
+    latitudes = [latitude for latitude, _ in coordinates]
+    longitudes = sorted((longitude + 360) % 360 for _, longitude in coordinates)
+    if len(longitudes) == 1:
+        center_longitude = (longitudes[0] + 180) % 360 - 180
+        longitude_span = 0.5
+    else:
+        longitude_gaps = [
+            longitudes[(index + 1) % len(longitudes)]
+            + (360 if index == len(longitudes) - 1 else 0)
+            - longitude
+            for index, longitude in enumerate(longitudes)
+        ]
+        largest_gap_index = max(
+            range(len(longitude_gaps)), key=longitude_gaps.__getitem__
+        )
+        start_longitude = longitudes[(largest_gap_index + 1) % len(longitudes)]
+        longitude_span = max(0.5, 360 - longitude_gaps[largest_gap_index])
+        center_longitude = (start_longitude + longitude_span / 2 + 180) % 360 - 180
+
+    min_latitude = min(latitudes)
+    max_latitude = max(latitudes)
+    center_latitude = (min_latitude + max_latitude) / 2
+    mercator_y = [
+        math.log(math.tan(math.pi / 4 + math.radians(latitude) / 2))
+        for latitude in (min_latitude, max_latitude)
+    ]
+    latitude_span = max(0.5, math.degrees(abs(mercator_y[1] - mercator_y[0])))
+    viewport_span = max(longitude_span, latitude_span * 1.15) * 1.25
+    zoom = max(1.5, min(6.5, math.log2(360 / viewport_span)))
+    return center_latitude, center_longitude, zoom
+
+
+def _sync_map_graph_focus() -> None:
+    st.session_state["map_graph_map_focus_node"] = st.session_state.get(
+        "map_graph_focus_node"
+    )
+
+
+def _filter_data_for_condition(
+    data: KnowledgeGraphData, condition: str | tuple[str, ...]
+) -> KnowledgeGraphData | None:
+    """Return one or more conditions' direct evidence and geographic links."""
+    terms = tuple(
+        term.strip().casefold()
+        for term in ((condition,) if isinstance(condition, str) else condition)
+        if term.strip()
+    )
+    if not terms:
+        return None
+
+    condition_nodes = [
+        node for node in data.nodes if node.entity_type == EntityType.CONDITION
+    ]
+    matching_ids: set[NodeId] = set()
+    for term in terms:
+        exact_matches = [
+            node
+            for node in condition_nodes
+            if term == node.name.casefold()
+            or term in {alias.casefold() for alias in node.aliases}
+        ]
+        if not exact_matches:
+            exact_matches = [
+                node
+                for node in condition_nodes
+                if term in node.name.casefold() or node.name.casefold() in term
+            ]
+        if len(exact_matches) > 1:
+            return None
+        matching_ids.update(node.id for node in exact_matches)
+    if not matching_ids:
+        return None
+
+    return _filter_data_for_nodes(data, matching_ids)
 
 
 def _build_graph_inset(
@@ -129,6 +215,121 @@ def _epa_target_state(region: str | None) -> tuple[str, str] | None:
     state_name = region or "Tennessee"
     state_code = STATE_ABBRS.get(state_name.strip().casefold())
     return (state_name, state_code) if state_code else None
+
+
+def _build_region_overview(
+    geo_data: dict[str, object],
+    graph_data: KnowledgeGraphData,
+    selected_region: str | None = None,
+) -> list[dict[str, object]]:
+    """Summarize graph-linked concepts at state centroids without implying incidence."""
+    nodes = geo_data.get("nodes")
+    associations = geo_data.get("associations")
+    arcs = geo_data.get("arcs")
+    if (
+        not isinstance(nodes, list)
+        or not isinstance(associations, list)
+        or not isinstance(arcs, list)
+    ):
+        return []
+
+    region_nodes = [
+        node
+        for node in nodes
+        if isinstance(node, dict)
+        and node.get("entity_type") == EntityType.REGION.label
+        and isinstance(node.get("name"), str)
+        and _is_mapped_region(node["name"])
+    ]
+    concepts_by_region: dict[str, set[str]] = defaultdict(set)
+    for association in associations:
+        if not isinstance(association, dict):
+            continue
+        region_name = association.get("anchor_region")
+        graph_node_id = association.get("graph_node_id")
+        if (
+            isinstance(region_name, str)
+            and _is_mapped_region(region_name)
+            and graph_node_id
+        ):
+            concepts_by_region[region_name.casefold()].add(str(graph_node_id))
+
+    graph_edges = {str(edge.id): edge for edge in graph_data.edges}
+    links_by_region: dict[str, set[str]] = defaultdict(set)
+    statuses_by_region: dict[str, Counter[str]] = defaultdict(Counter)
+    for arc in arcs:
+        if not isinstance(arc, dict):
+            continue
+        edge_id = str(arc.get("id") or "")
+        region_name = arc.get("region")
+        if (
+            not edge_id
+            or edge_id.startswith("semantic:")
+            or not isinstance(region_name, str)
+            or not _is_mapped_region(region_name)
+        ):
+            continue
+        edge = graph_edges.get(edge_id)
+        if edge is None:
+            continue
+        region_key = region_name.casefold()
+        links_by_region[region_key].add(edge_id)
+        state = (
+            edge.evidence_state.value
+            if isinstance(edge.evidence_state, EvidenceState)
+            else str(edge.evidence_state)
+        )
+        statuses_by_region[region_key][state] += 1
+
+    concept_counts = [
+        len(concepts_by_region[node["name"].casefold()]) for node in region_nodes
+    ]
+    lowest = min(concept_counts, default=0)
+    highest = max(concept_counts, default=0)
+    overview = []
+    for node in region_nodes:
+        name = node["name"]
+        region_key = name.casefold()
+        concept_count = len(concepts_by_region[region_key])
+        link_count = len(links_by_region[region_key])
+        fraction = (
+            (concept_count - lowest) / (highest - lowest)
+            if highest > lowest
+            else 0.5
+        )
+        low_color = (147, 197, 253)
+        high_color = (14, 116, 144)
+        color = [
+            round(low + (high - low) * fraction)
+            for low, high in zip(low_color, high_color, strict=True)
+        ] + [220]
+        if selected_region and name.casefold() == selected_region.casefold():
+            color = [234, 88, 12, 240]
+
+        status_counts = statuses_by_region[region_key]
+        status_lines = [
+            f"{state.replace('_', ' ').title()}: {count}"
+            for state, count in sorted(status_counts.items())
+        ]
+        status_summary = "\n".join(status_lines) or "No linked evidence records"
+        overview.append(
+            {
+                "id": f"region-overview:{region_key}",
+                "name": name,
+                "coordinates": node["coordinates"],
+                "graph_concept_count": concept_count,
+                "graph_link_count": link_count,
+                "radius_m": 10000 + min(concept_count, 20) * 1500,
+                "color": color,
+                "tooltip_text": (
+                    f"{name}\n{concept_count} graph-linked concepts · "
+                    f"{link_count} evidence connections\n{status_summary}\n"
+                    "Graph coverage only—not disease incidence, prevalence, or "
+                    "individual exposure."
+                ),
+            }
+        )
+    return sorted(overview, key=lambda record: str(record["name"]))
 
 
 def _add_semantic_matches_to_map(
@@ -281,8 +482,9 @@ def _render_graph_inset(data: KnowledgeGraphData, preferred_focus: str | None) -
     """Show non-spatial evidence connections alongside the geographic map."""
     st.markdown("#### Knowledge graph context")
     st.caption(
-        "Concepts without a defensible map location stay here. Select a node to "
-        "inspect its direct, source-backed connections."
+        "Search or select a node below, or click a node in the graph, to inspect "
+        "its direct, source-backed connections and focus the map on linked regions "
+        "when available. Concepts without a defensible map location stay here."
     )
     node_map = {node.id: node for node in data.nodes}
     ordered_nodes = sorted(data.nodes, key=lambda node: (node.name.casefold(), node.id))
@@ -321,7 +523,7 @@ def _render_graph_inset(data: KnowledgeGraphData, preferred_focus: str | None) -
         st.session_state["map_graph_focus_context"] = focus_context
 
     focus_id = st.selectbox(
-        "Evidence node",
+        "Search or select evidence node",
         options=[None, *(node.id for node in ordered_nodes)],
         format_func=lambda node_id: (
             "Choose a knowledge-graph node"
@@ -329,6 +531,7 @@ def _render_graph_inset(data: KnowledgeGraphData, preferred_focus: str | None) -
             else f"{node_map[node_id].name} · {node_map[node_id].entity_type.label}"
         ),
         key="map_graph_focus_node",
+        on_change=_sync_map_graph_focus,
         label_visibility="collapsed",
     )
     if focus_id is None:
@@ -393,11 +596,29 @@ def _render_graph_inset(data: KnowledgeGraphData, preferred_focus: str | None) -
             dashes=edge.evidence_state.is_dashed,
             arrows="to",
         )
-    graph_component(
-        net.generate_html(),
+    graph_html = net.generate_html().replace(
+        "return network;",
+        f"{MAP_NODE_CLICK_SCRIPT}\nreturn network;",
+        1,
+    )
+    graph_click = graph_component(
+        graph_html,
         height=375,
         key="map_graph_inset",
     )
+    if graph_click:
+        clicked_at = graph_click.get("clickedAt")
+        clicked_node_id = graph_click.get("nodeId")
+        if (
+            clicked_at is not None
+            and clicked_at != st.session_state.get("map_graph_last_click")
+        ):
+            st.session_state["map_graph_last_click"] = clicked_at
+            if isinstance(clicked_node_id, str) and clicked_node_id in node_map:
+                st.session_state["map_graph_map_focus_node"] = NodeId(
+                    clicked_node_id
+                )
+                st.rerun()
 
     if not edges:
         st.caption("No direct connections are recorded for this node.")
@@ -521,9 +742,9 @@ def render_map_overlay(
 
     st.subheader("Regional context map")
     st.caption(
-        "Map symbols and lines show graph entities linked to a state in evidence. "
-        "Concept markers are schematic offsets around the state centroid, not precise "
-        "locations; use the inset to explore the full evidence network."
+        "The map shows graph-backed regional evidence connections and aggregate "
+        "coverage markers. Concept offsets are schematic, not precise locations. "
+        "Graph coverage is not disease incidence or prevalence."
     )
     case_onset_date = st.session_state.get("case_onset_date")
     if case_onset_date is not None:
@@ -534,32 +755,135 @@ def render_map_overlay(
 
     graph_data = service.load()
     map_focus = st.session_state.get("map_focus_condition")
-    data = graph_data
     if isinstance(map_focus, str):
-        focus_data = _filter_data_for_condition(graph_data, map_focus)
+        map_focus_terms = (map_focus,)
+    elif isinstance(map_focus, tuple):
+        map_focus_terms = tuple(term for term in map_focus if isinstance(term, str))
+    else:
+        map_focus_terms = ()
+    map_focus_label = " / ".join(map_focus_terms)
+    data = graph_data
+    has_regional_focus = False
+    map_graph_focus_id = st.session_state.get("map_graph_map_focus_node")
+    map_graph_focus_node = next(
+        (node for node in graph_data.nodes if node.id == map_graph_focus_id),
+        None,
+    )
+    if map_graph_focus_node is not None:
+        map_focus = map_graph_focus_node.name
+        map_focus_terms = (map_focus,)
+        map_focus_label = map_focus
+        focus_data = _filter_data_for_node(graph_data, map_graph_focus_node.id)
+        has_regional_focus = any(
+            node.entity_type == EntityType.REGION
+            and _is_mapped_region(node.name)
+            for node in focus_data.nodes
+        )
+        if has_regional_focus:
+            data = focus_data
+            focus_message = (
+                f"Map focused on **{map_graph_focus_node.name}** and its "
+                "graph-linked regions."
+            )
+        else:
+            focus_message = (
+                f"No mapped regional connections were found for "
+                f"{map_graph_focus_node.name}. Showing the regional overview."
+            )
         focus_col, clear_col = st.columns([5, 1])
-        focus_col.info(f"Map focused on evidence for **{map_focus}**.")
+        focus_col.info(focus_message)
+        if clear_col.button(
+            "Clear focus",
+            key="clear_map_graph_node_focus",
+        ):
+            st.session_state.pop("map_graph_map_focus_node", None)
+            st.session_state.pop("map_graph_focus_node", None)
+            st.session_state.pop("map_graph_focus_context", None)
+            st.rerun()
+    elif map_focus_terms:
+        focus_data = _filter_data_for_condition(graph_data, map_focus_terms)
+        focus_col, clear_col = st.columns([5, 1])
+        focus_col.info(f"Map focused on evidence for **{map_focus_label}**.")
         if clear_col.button("Clear focus", key="clear_map_condition_focus"):
             del st.session_state["map_focus_condition"]
             st.rerun()
         if focus_data is None:
             st.warning(
                 f"No matching condition was found in the knowledge graph for "
-                f"'{map_focus}'. Showing the full map."
+                f"'{map_focus_label}'. Showing the full map."
             )
         else:
-            data = focus_data
+            has_regional_focus = any(
+                node.entity_type == EntityType.REGION
+                and _is_mapped_region(node.name)
+                for node in focus_data.nodes
+            )
+            if has_regional_focus:
+                data = focus_data
+                varicella_edges = [
+                    edge
+                    for edge in focus_data.edges
+                    if str(edge.id).startswith("surveillance_varicella_disease_")
+                ]
+                if varicella_edges:
+                    covered_regions = {
+                        edge.region for edge in varicella_edges if edge.region
+                    }
+                    period = next(
+                        (
+                            edge.time_period
+                            for edge in varicella_edges
+                            if edge.time_period
+                        ),
+                        "the bundled reporting period",
+                    )
+                    st.info(
+                        "CDC NNDSS varicella data shows provisional cumulative "
+                        f"year-to-date case counts for {len(covered_regions)} "
+                        f"jurisdictions with numeric values ({period}). These are "
+                        "reported counts, not population-adjusted rates or an "
+                        "individual's risk. Flagged or missing jurisdictions are "
+                        "omitted, not zero."
+                    )
+                    selected_region_filter = st.session_state.get(
+                        "map_region_select_nationwide"
+                    )
+                    if (
+                        isinstance(selected_region_filter, str)
+                        and selected_region_filter != "All Mapped Regions"
+                        and selected_region_filter.casefold()
+                        not in {
+                            region.casefold() for region in covered_regions
+                        }
+                    ):
+                        st.warning(
+                            f"No numeric varicella value is included for "
+                            f"{selected_region_filter}; the missing value is not a zero."
+                        )
+            else:
+                st.info(
+                    f"The graph has no condition-specific state-level map links "
+                    f"for {map_focus_label}. Showing the regional overview; "
+                    "related evidence remains available in the case review."
+                )
 
     available_regions = sorted(
         {
             node.name
             for node in graph_data.nodes
             if node.entity_type.value == "region"
+            and _is_mapped_region(node.name)
             and get_state_centroid(node.name) is not None
         }
     )
 
-    col1, col2, col3 = st.columns([1.5, 1.5, 2])
+    region_options = ["All Mapped Regions", *available_regions]
+    region_widget_key = "map_region_select_nationwide"
+    saved_region = st.session_state.get(region_widget_key)
+    if saved_region is not None and saved_region not in region_options:
+        st.session_state[region_widget_key] = "All Mapped Regions"
+
+    col1, col2, col3, col4 = st.columns([1.7, 1, 1, 1])
     with col1:
         default_index = (
             available_regions.index(default_region) + 1
@@ -568,25 +892,50 @@ def render_map_overlay(
         )
         selected_region = st.selectbox(
             "Filter Region / State",
-            options=["All Mapped Regions"] + available_regions,
+            options=region_options,
             index=default_index,
-            key="map_region_select_nationwide",
+            key=region_widget_key,
         )
+    filter_state = None if selected_region == "All Mapped Regions" else selected_region
+    ctx = FetchContext(region=filter_state)
+    geo_data = build_geospatial_graph_data(data, context=ctx)
+    region_overview = _build_region_overview(
+        geo_data,
+        data,
+        selected_region=filter_state,
+    )
+    overview_df = pd.DataFrame(region_overview)
+    if filter_state and not overview_df.empty:
+        overview_df = overview_df[overview_df["name"] == filter_state]
+    visible_region_keys = {
+        str(record["name"]).casefold()
+        for record in overview_df.to_dict("records")
+    }
+    mapped_concepts = {
+        str(association["graph_node_id"])
+        for association in geo_data["associations"]
+        if association["anchor_region"].casefold() in visible_region_keys
+    }
     with col2:
-        filter_state = (
-            None if selected_region == "All Mapped Regions" else selected_region
-        )
-        ctx = FetchContext(region=filter_state)
-        geo_data = build_geospatial_graph_data(data, context=ctx)
-        st.metric(
-            "Mapped Regions",
-            sum(node["entity_type"] == "Region" for node in geo_data["nodes"]),
-        )
+        st.metric("Mapped regions", len(overview_df))
     with col3:
-        st.metric("Regional Evidence Links", len(geo_data["arcs"]))
+        st.metric("Graph-linked concepts", len(mapped_concepts))
+    with col4:
+        st.metric(
+            "Regional evidence links",
+            sum(
+                int(record["graph_link_count"])
+                for record in overview_df.to_dict("records")
+            ),
+        )
+    st.caption(
+        "Default view shows one aggregate marker per mapped state or territory; "
+        "bubble size reflects distinct graph concepts. This is network coverage, "
+        "not disease counts, prevalence, or individual exposure."
+    )
 
     semantic_edge_ids: tuple[str, ...] = ()
-    filter_query = map_focus or filter_state
+    filter_query = map_focus_label or filter_state
     if filter_query:
         filter_context = f"{filter_query.casefold()}|{filter_state or ''}"
         if st.session_state.get("map_semantic_filter_context") != filter_context:
@@ -684,13 +1033,23 @@ def render_map_overlay(
 
     with st.expander(":material/map: Map layers", expanded=False):
         st.caption(
+            "Evidence connections are shown by default and link graph concepts to "
+            "regions where the graph records an explicit relationship. "
             "Live layers are opt-in. EPA TRI reports are not measurements of personal "
             "exposure; NWS markers show forecast query points at state centroids. "
             "An ambient-air monitor/AQS feed is not configured in this build."
         )
         lcol1, lcol2, lcol3, lcol4 = st.columns(4)
-        show_nodes = lcol1.checkbox("Regions and evidence nodes", value=True)
-        show_arcs = lcol2.checkbox("Regional evidence connections", value=True)
+        show_nodes = lcol1.checkbox(
+            "Schematic concept markers",
+            value=filter_state is not None,
+            key="map_show_schematic_concept_markers",
+        )
+        show_arcs = lcol2.checkbox(
+            "Evidence connection lines",
+            value=True,
+            key="map_show_evidence_connections",
+        )
         show_epa = lcol3.checkbox("Live EPA TRI Facilities", value=False)
         show_weather = lcol4.checkbox("Live NWS Weather", value=False)
 
@@ -698,6 +1057,13 @@ def render_map_overlay(
     nodes_df = pd.DataFrame(geo_data["nodes"])
     arcs_df = pd.DataFrame(geo_data["arcs"])
 
+    if not nodes_df.empty:
+        nodes_df = nodes_df[
+            (nodes_df["entity_type"] != EntityType.REGION.label)
+            | nodes_df["name"].str.casefold().map(_is_mapped_region)
+        ]
+    if not arcs_df.empty:
+        arcs_df = arcs_df[arcs_df["region"].str.casefold().map(_is_mapped_region)]
     if filter_state and not nodes_df.empty:
         nodes_df = nodes_df[
             (nodes_df["name"] == filter_state)
@@ -747,29 +1113,30 @@ def render_map_overlay(
                 )
             )
 
-    # Region markers and graph entities use different visual treatments.
+    # State bubbles summarize graph coverage before optional detail layers.
+    if not overview_df.empty:
+        layers.append(
+            pdk.Layer(
+                "ScatterplotLayer",
+                data=overview_df,
+                get_position="coordinates",
+                get_color="color",
+                get_radius="radius_m",
+                pickable=True,
+                auto_highlight=True,
+                radius_min_pixels=9,
+                radius_max_pixels=28,
+            )
+        )
+
+    # Concept and relationship details use schematic offsets and stay opt-in.
     if show_nodes and not nodes_df.empty:
-        region_df = nodes_df[nodes_df["entity_type"] == "Region"]
         evidence_df = nodes_df[
             nodes_df["location_scope"] == "schematic regional association"
         ]
         semantic_df = nodes_df[
             nodes_df["location_scope"] == "semantic regional map context"
         ]
-        if not region_df.empty:
-            layers.append(
-                pdk.Layer(
-                    "ScatterplotLayer",
-                    data=region_df,
-                    get_position="coordinates",
-                    get_color=[21, 101, 192, 230],
-                    get_radius=26000,
-                    pickable=True,
-                    auto_highlight=True,
-                    radius_min_pixels=8,
-                    radius_max_pixels=17,
-                )
-            )
         if not evidence_df.empty:
             layers.append(
                 pdk.Layer(
@@ -896,18 +1263,35 @@ def render_map_overlay(
 
     # Viewport centering
     focused_nodes = [
-        node for node in geo_data["nodes"] if node["entity_type"] == "Region"
+        node
+        for node in geo_data["nodes"]
+        if node["entity_type"] == EntityType.REGION.label
+        and _is_mapped_region(node["name"])
     ]
-    if map_focus and focused_nodes:
-        c_lat = sum(node["lat"] for node in focused_nodes) / len(focused_nodes)
-        c_lon = sum(node["lon"] for node in focused_nodes) / len(focused_nodes)
-        zoom = 5.2 if len(focused_nodes) == 1 else 4.5
-        view_state = pdk.ViewState(latitude=c_lat, longitude=c_lon, zoom=zoom, pitch=20)
+    if map_focus and has_regional_focus and focused_nodes:
+        fitted_view = _fit_region_view(
+            [str(node["name"]) for node in focused_nodes]
+        )
+        if fitted_view is None:
+            view_state = pdk.ViewState(
+                latitude=38.5,
+                longitude=-108.0,
+                zoom=2.0,
+                pitch=18,
+            )
+        else:
+            c_lat, c_lon, zoom = fitted_view
+            view_state = pdk.ViewState(
+                latitude=c_lat,
+                longitude=c_lon,
+                zoom=zoom,
+                pitch=20,
+            )
     elif filter_state and (coordinates := get_state_centroid(filter_state)):
         c_lat, c_lon = coordinates
         view_state = pdk.ViewState(latitude=c_lat, longitude=c_lon, zoom=5.8, pitch=20)
     else:
-        view_state = pdk.ViewState(latitude=38.5, longitude=-96.0, zoom=3.2, pitch=0)
+        view_state = pdk.ViewState(latitude=38.5, longitude=-108.0, zoom=2.0, pitch=18)
 
     deck = pdk.Deck(
         layers=layers,
@@ -917,13 +1301,32 @@ def render_map_overlay(
     )
 
     map_col, graph_col = st.columns([1.7, 1], gap="medium")
+    map_view_key = (
+        f"regional-map:{map_focus_label or 'overview'}:"
+        f"{view_state.latitude:.3f}:{view_state.longitude:.3f}:{view_state.zoom:.2f}"
+    )
     with map_col:
-        st.pydeck_chart(deck, width="stretch", height=560)
+        st.pydeck_chart(
+            deck,
+            width="stretch",
+            height=560,
+            key=map_view_key,
+        )
         st.markdown("**Map legend**")
         legend = [
-            "<span style='color:#1565c0;'>●</span> Region centroid",
-            "<span style='color:#c62828;'>●</span> Evidence node (schematic offset)",
+            (
+                "<span style='color:#0e7490;'>●</span> State graph coverage "
+                "(bubble size = distinct concepts)"
+            ),
         ]
+        if filter_state:
+            legend.append(
+                "<span style='color:#ea580c;'>●</span> Selected region"
+            )
+        if show_nodes:
+            legend.append(
+                "<span style='color:#c62828;'>●</span> Schematic concept offset"
+            )
         if show_epa:
             legend.append("<span style='color:#f57c00;'>●</span> EPA TRI facility")
         if show_weather:
@@ -936,7 +1339,11 @@ def render_map_overlay(
             )
         st.markdown(" &nbsp;&nbsp; ".join(legend), unsafe_allow_html=True)
     with graph_col:
-        preferred_focus = map_focus if isinstance(map_focus, str) else filter_state
+        preferred_focus = (
+            map_focus_terms[0]
+            if map_focus_terms
+            else filter_state
+        )
         _render_graph_inset(data, preferred_focus)
 
     # Entity Detail Inspector
@@ -1023,20 +1430,28 @@ def render_map_overlay(
                     "pollutant",
                     "mechanism",
                 ) and st.button("Search Europe PMC", key="search_geo_entity_papers"):
-                    papers = EuropePMCClient().search(f'"{entity.name}"', page_size=3)
-                    if papers:
-                        for paper in papers:
-                            st.markdown(f"**{paper.get('title')}**")
-                            st.caption(
-                                f"{paper.get('authorString', '')} "
-                                f"({paper.get('pubYear', '')}) - "
-                                f"*{paper.get('journalTitle', '')}*"
-                            )
-                            if paper.get("pmid"):
-                                st.markdown(
-                                    f"[PubMed {paper.get('pmid')}]"
-                                    f"(https://pubmed.ncbi.nlm.nih.gov/"
-                                    f"{paper.get('pmid')})"
-                                )
+                    try:
+                        papers = EuropePMCClient().search(
+                            f'"{entity.name}"', page_size=3
+                        )
+                    except (OSError, TypeError, ValueError, requests.RequestException) as error:
+                        st.error(f"Europe PMC search failed: {error}")
                     else:
-                        st.caption(f"No indexed Europe PMC papers for '{entity.name}'.")
+                        if papers:
+                            for paper in papers:
+                                st.markdown(f"**{paper.get('title')}**")
+                                st.caption(
+                                    f"{paper.get('authorString', '')} "
+                                    f"({paper.get('pubYear', '')}) - "
+                                    f"*{paper.get('journalTitle', '')}*"
+                                )
+                                if paper.get("pmid"):
+                                    st.markdown(
+                                        f"[PubMed {paper.get('pmid')}]"
+                                        f"(https://pubmed.ncbi.nlm.nih.gov/"
+                                        f"{paper.get('pmid')})"
+                                    )
+                        else:
+                            st.caption(
+                                f"No indexed Europe PMC papers for '{entity.name}'."
+                            )

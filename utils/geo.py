@@ -21,7 +21,7 @@ STATE_CENTROIDS: dict[str, tuple[float, float]] = {
     "district of columbia": (38.897438, -77.026817),
     "florida": (27.766279, -81.686783),
     "georgia": (33.040619, -83.643074),
-    "guam": (13.4443, -144.7937),
+    "guam": (13.4443, 144.7937),
     "hawaii": (21.094318, -157.498337),
     "idaho": (44.240459, -114.478828),
     "illinois": (40.349457, -88.986137),
@@ -249,8 +249,12 @@ def build_geospatial_graph_data(
                 "tooltip_text": (
                     f"{edge.relationship_label}: {src_name} -> {tgt_name}\n"
                     f"[{state.label}] {summary_text}\n"
+                    f"Source: {edge.source_title or 'Not recorded'}\n"
+                    f"Citation: {edge.source_citation or 'Not recorded'}\n"
+                    f"URL: {edge.source_url or 'Not recorded'}\n"
                     f"Region-level association: {region.name}. "
-                    "The offset is schematic, not a precise entity location."
+                    "The offset is schematic, not a precise entity location.\n"
+                    f"Limitations: {edge.limitations or 'Not recorded'}"
                 ),
             }
         )

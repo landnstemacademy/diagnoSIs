@@ -48,6 +48,25 @@ CONDITION_NAMES: dict[str, str] = {
     "warts_molluscum": "Warts / molluscum (viral)",
 }
 
+CONDITION_GRAPH_TERMS: dict[str, tuple[str, ...]] = {
+    "cellulitis_impetigo": ("Cellulitis", "Impetigo"),
+    "chickenpox": ("Chickenpox", "Varicella"),
+    "cutaneous_larva_migrans": ("Cutaneous Larva Migrans", "Creeping Eruption"),
+    "herpes_hpv": ("Herpes simplex", "Human papillomavirus"),
+    "nail_fungus": ("Nail fungus", "Onychomycosis"),
+    "shingles": ("Shingles", "Herpes zoster"),
+    "tinea_ringworm": ("Tinea Corporis", "Ringworm", "Dermatophytosis"),
+    "warts_molluscum": ("Cutaneous warts", "Molluscum contagiosum"),
+}
+
+
+def condition_graph_terms(condition_label: str) -> tuple[str, ...]:
+    """Return canonical graph search terms for a classifier suggestion."""
+    for model_label, display_name in CONDITION_NAMES.items():
+        if display_name == condition_label:
+            return CONDITION_GRAPH_TERMS[model_label]
+    return (condition_label,)
+
 
 @dataclass(frozen=True, slots=True)
 class Suggestion:
@@ -69,6 +88,7 @@ class ClassificationResult:
     message: str | None = None
     model_version: str | None = None
     low_confidence: bool = False
+    is_manual_test: bool = False
 
 
 def strip_exif(image: Image.Image) -> Image.Image:

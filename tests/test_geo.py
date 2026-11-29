@@ -23,7 +23,9 @@ def test_state_centroids() -> None:
     assert round(tn[0], 1) == 35.7
     assert round(tn[1], 1) == -86.7
     assert get_state_centroid("NonExistentLand") is None
-    assert get_state_centroid("Guam") is not None
+    guam = get_state_centroid("Guam")
+    assert guam is not None
+    assert guam[1] > 0
     assert get_state_centroid("Virgin Islands") is not None
 
 

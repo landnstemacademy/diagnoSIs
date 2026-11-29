@@ -10,6 +10,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import ClassVar, Protocol
 
+import requests
+
 from utils.models import (
     EntityType,
     EnvironmentalObservation,
@@ -312,7 +314,12 @@ class MechanismEntity(Entity):
     def fetch(self, context: FetchContext) -> FetchResult[object]:
         provider = context.providers.literature
         if provider:
-            records = provider.fetch_for_entity(self.name)
+            try:
+                records = provider.fetch_for_entity(self.name)
+            except (OSError, TypeError, ValueError, requests.RequestException) as error:
+                return FetchResult.unavailable(
+                    f"Europe PMC lookup failed: {error}", "Europe PMC"
+                )
             if records:
                 return FetchResult(FetchStatus.OK, "Europe PMC", records)
         return FetchResult.unavailable("No mechanism literature found.")

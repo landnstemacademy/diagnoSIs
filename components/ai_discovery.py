@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import re
 
+import requests
 import streamlit as st
 
 from utils.ai.config import (
@@ -236,7 +237,13 @@ def render_ai_discovery(service: KnowledgeGraphService) -> None:
             st.write("Searching Europe PMC peer-reviewed studies...")
             cond_term = selected_condition if selected_condition != "All Relevant Conditions" else "dermatitis"
             exp_term = selected_pollutant if selected_pollutant != "All Relevant Exposures" else "air pollution"
-            literature_records = EuropePMCClient().search_condition_exposure(cond_term, exp_term, page_size=6)
+            try:
+                literature_records = EuropePMCClient().search_condition_exposure(
+                    cond_term, exp_term, page_size=6
+                )
+            except (OSError, TypeError, ValueError, requests.RequestException) as error:
+                st.warning(f"Europe PMC search failed: {error}")
+                literature_records = []
 
             st.write("Extracting baseline knowledge graph relationships...")
             graph_nodes = [{"id": n.id, "name": n.name, "entity_type": str(n.entity_type)} for n in data.nodes[:25]]

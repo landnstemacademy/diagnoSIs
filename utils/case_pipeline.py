@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import logging
+import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
@@ -11,15 +13,28 @@ import requests
 from utils.api.epa import EPAEnvirofactsClient
 from utils.api.europe_pmc import EuropePMCClient
 from utils.api.nws import NWSWeatherClient
+from utils.api.wikimedia_commons import WikimediaCommonsClient
 from utils.geo import get_state_centroid
 from utils.graph import KnowledgeGraphService
-from utils.image import ClassificationResult, classify, load_image
+from utils.image import (
+    CONDITION_NAMES,
+    ClassificationResult,
+    Suggestion,
+    classify,
+    condition_graph_terms,
+    load_image,
+)
 from utils.models import (
     ClaimFilters,
+    EntityType,
+    EvidenceState,
     FetchStatus,
     GraphEdgeRecord,
+    NodeId,
 )
 from utils.providers import STATE_ABBRS
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True, slots=True)
@@ -61,6 +76,9 @@ class CaseAnalysisResult:
     literature: SourceResult
     regional_sources: tuple[SourceResult, ...]
     graph_message: str | None = None
+    regional_surveillance: tuple[CaseEvidenceMatch, ...] = ()
+    regional_climate_matches: tuple[CaseEvidenceMatch, ...] = ()
+    related_images: SourceResult | None = None
 
 
 class CaseAnalysisService:
@@ -73,27 +91,91 @@ class CaseAnalysisService:
         epa_client: EPAEnvirofactsClient | None = None,
         nws_client: NWSWeatherClient | None = None,
         image_classifier: Callable[[Any], ClassificationResult] = classify,
+        wikimedia_client: WikimediaCommonsClient | None = None,
     ) -> None:
         self.graph_service = graph_service
         self.literature_client = literature_client or EuropePMCClient()
         self.epa_client = epa_client or EPAEnvirofactsClient()
         self.nws_client = nws_client or NWSWeatherClient()
         self.image_classifier = image_classifier
+        self.wikimedia_client = wikimedia_client or WikimediaCommonsClient()
 
     def analyze(
-        self, context: CaseContext, image_bytes: bytes | None = None
+        self,
+        context: CaseContext,
+        image_bytes: bytes | None = None,
+        *,
+        manual_test_condition: str | None = None,
     ) -> CaseAnalysisResult:
-        photo_result = self._classify_photo(image_bytes)
+        if manual_test_condition is not None:
+            if manual_test_condition not in CONDITION_NAMES.values():
+                raise ValueError(
+                    f"Unsupported manual test condition: {manual_test_condition}"
+                )
+            photo_result = ClassificationResult(
+                status=FetchStatus.OK,
+                suggestions=(
+                    Suggestion(
+                        condition=manual_test_condition,
+                        confidence=None,
+                        evidence_state=EvidenceState.HYPOTHESIS,
+                        model_version="Manual test selection",
+                    ),
+                ),
+                model_version="Manual test selection",
+                is_manual_test=True,
+            )
+        else:
+            photo_result = self._classify_photo(image_bytes)
+        related_images = self._search_related_images(photo_result)
         search_terms = self._search_terms(context, photo_result)
-        graph_matches, graph_message = self._find_graph_evidence(search_terms)
+        graph_matches, regional_surveillance, graph_message = self._find_graph_evidence(
+            search_terms
+        )
         literature = self._search_literature(search_terms)
         regional_sources = self._fetch_regional_sources(context.region)
+        regional_climate_matches = self._find_regional_climate_evidence(context.region)
         return CaseAnalysisResult(
             photo_result=photo_result,
             graph_matches=graph_matches,
             literature=literature,
             regional_sources=regional_sources,
             graph_message=graph_message,
+            regional_surveillance=regional_surveillance,
+            regional_climate_matches=regional_climate_matches,
+            related_images=related_images,
+        )
+
+    def _search_related_images(
+        self, photo_result: ClassificationResult | None
+    ) -> SourceResult | None:
+        if (
+            photo_result is None
+            or photo_result.status is not FetchStatus.OK
+            or photo_result.low_confidence
+        ):
+            return None
+        suggestion = next(
+            (item for item in photo_result.suggestions if not item.is_uncertain),
+            None,
+        )
+        if suggestion is None:
+            return None
+        search_terms = condition_graph_terms(suggestion.condition)
+        try:
+            images = self.wikimedia_client.search(search_terms)
+        except (requests.RequestException, TypeError, ValueError) as error:
+            logger.warning("Wikimedia Commons reference lookup failed: %s", error)
+            return SourceResult(
+                source="Wikimedia Commons",
+                status=FetchStatus.UNAVAILABLE,
+                message=f"Reference image lookup failed: {error}",
+            )
+        return SourceResult(
+            source="Wikimedia Commons",
+            status=FetchStatus.OK if images else FetchStatus.EMPTY,
+            records=images,
+            message=None if images else "No reusable images matched this condition.",
         )
 
     def _classify_photo(self, image_bytes: bytes | None) -> ClassificationResult | None:
@@ -111,7 +193,7 @@ class CaseAnalysisService:
     def _search_terms(
         context: CaseContext, photo_result: ClassificationResult | None
     ) -> tuple[str, ...]:
-        terms = [
+        context_terms = [
             term.strip()[:100]
             for term in (
                 *context.symptoms,
@@ -120,7 +202,8 @@ class CaseAnalysisService:
             if term.strip()
         ]
         if context.body_site and context.body_site.strip():
-            terms.append(context.body_site.strip()[:100])
+            context_terms.append(context.body_site.strip()[:100])
+        condition_terms: tuple[str, ...] = ()
         if (
             photo_result
             and photo_result.status is FetchStatus.OK
@@ -135,29 +218,80 @@ class CaseAnalysisService:
                 None,
             )
             if suggestion:
-                terms.append(suggestion.condition)
-        return tuple(dict.fromkeys(terms))[:6]
+                condition_terms = condition_graph_terms(suggestion.condition)
+        return tuple(dict.fromkeys((*condition_terms, *context_terms)))[:6]
 
     def _find_graph_evidence(
         self, terms: tuple[str, ...]
-    ) -> tuple[tuple[CaseEvidenceMatch, ...], str | None]:
+    ) -> tuple[
+        tuple[CaseEvidenceMatch, ...],
+        tuple[CaseEvidenceMatch, ...],
+        str | None,
+    ]:
         if not terms:
             return (
+                (),
                 (),
                 "Add symptoms, exposure context, body site, or a photo to search evidence.",
             )
         try:
             data = self.graph_service.load()
         except (OSError, ValueError) as error:
-            return (), f"Knowledge graph unavailable: {error}"
+            return (), (), f"Knowledge graph unavailable: {error}"
 
         node_names = {node.id: node.name for node in data.nodes}
+        node_types = {node.id: node.entity_type for node in data.nodes}
         matches: dict[str, GraphEdgeRecord] = {}
+        matched_node_ids: set[NodeId] = set()
         for term in terms:
+            normalized_term = _normalize_entity_label(term)
+            matching_node_ids = {
+                node.id
+                for node in data.nodes
+                if normalized_term
+                in {
+                    _normalize_entity_label(node.name),
+                    *(_normalize_entity_label(alias) for alias in node.aliases),
+                }
+            }
+            matched_node_ids.update(matching_node_ids)
+            for edge in data.edges:
+                if (
+                    edge.source_id in matching_node_ids
+                    or edge.target_id in matching_node_ids
+                ):
+                    matches[str(edge.id)] = edge
             for edge in self.graph_service.filter_edges(
                 data, ClaimFilters(search=term)
             ):
                 matches[str(edge.id)] = edge
+        surveillance_node_ids = {
+            edge.target_id
+            for edge in matches.values()
+            if edge.source_id in matched_node_ids
+            and edge.relationship == "tracked_by"
+            and node_names.get(edge.target_id) == "Varicella disease"
+        }
+        regional_surveillance = tuple(
+            CaseEvidenceMatch(
+                source_name=node_names[edge.source_id],
+                relationship=edge.relationship_label,
+                target_name=node_names[edge.target_id],
+                edge=edge,
+            )
+            for edge in data.edges
+            if edge.study_type == "Public health surveillance"
+            and (
+                (
+                    edge.source_id in surveillance_node_ids
+                    and node_types.get(edge.target_id) is EntityType.REGION
+                )
+                or (
+                    edge.target_id in surveillance_node_ids
+                    and node_types.get(edge.source_id) is EntityType.REGION
+                )
+            )
+        )
         result = tuple(
             CaseEvidenceMatch(
                 source_name=node_names[edge.source_id],
@@ -167,7 +301,47 @@ class CaseAnalysisService:
             )
             for edge in matches.values()
         )
-        return result[:20], None
+        return result[:20], regional_surveillance, None
+
+    def _find_regional_climate_evidence(
+        self, region: str | None
+    ) -> tuple[CaseEvidenceMatch, ...]:
+        if not region or not region.strip():
+            return ()
+        try:
+            data = self.graph_service.load()
+        except (OSError, ValueError) as error:
+            logger.warning("Regional climate graph lookup failed: %s", error)
+            return ()
+
+        normalized_region = _normalize_entity_label(region)
+        region_ids = {
+            node.id
+            for node in data.nodes
+            if node.entity_type is EntityType.REGION
+            and normalized_region
+            in {
+                _normalize_entity_label(node.name),
+                *(_normalize_entity_label(alias) for alias in node.aliases),
+            }
+        }
+        climate_factor_ids = {
+            node.id
+            for node in data.nodes
+            if node.entity_type is EntityType.ENVIRONMENTAL_FACTOR
+        }
+        node_names = {node.id: node.name for node in data.nodes}
+        return tuple(
+            CaseEvidenceMatch(
+                source_name=node_names[edge.source_id],
+                relationship=edge.relationship_label,
+                target_name=node_names[edge.target_id],
+                edge=edge,
+            )
+            for edge in data.edges
+            if (edge.source_id in region_ids and edge.target_id in climate_factor_ids)
+            or (edge.target_id in region_ids and edge.source_id in climate_factor_ids)
+        )
 
     def _search_literature(self, terms: tuple[str, ...]) -> SourceResult:
         if not terms:
@@ -181,7 +355,7 @@ class CaseAnalysisService:
         query = " OR ".join(f'"{term}"' for term in query_terms if term)
         try:
             records = self.literature_client.search(query, page_size=8)
-        except (OSError, ValueError, requests.RequestException) as error:
+        except (OSError, TypeError, ValueError, requests.RequestException) as error:
             return SourceResult(
                 "Europe PMC",
                 FetchStatus.UNAVAILABLE,
@@ -191,10 +365,7 @@ class CaseAnalysisService:
             return SourceResult(
                 "Europe PMC",
                 FetchStatus.EMPTY,
-                message=(
-                    "No publications were returned. The source client does not "
-                    "distinguish an empty result from an upstream service failure."
-                ),
+                message="No publications matched this Europe PMC query.",
             )
         return SourceResult("Europe PMC", FetchStatus.OK, tuple(records))
 
@@ -282,3 +453,7 @@ class CaseAnalysisService:
                     )
                 )
         return tuple(results)
+
+
+def _normalize_entity_label(value: str) -> str:
+    return re.sub(r"[^a-z0-9]+", " ", value.casefold()).strip()

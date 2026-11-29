@@ -8,14 +8,14 @@
         margin: 0;
         padding: 0;
         overflow: hidden;
-        background: #ffffff;
+        background: #2a2a2a;
       }
 
       iframe {
         display: block;
         width: 100%;
         border: 0;
-        background: #ffffff;
+        background: #2a2a2a;
       }
     </style>
   </head>
@@ -73,6 +73,11 @@
         } else if (data.type === "graph:edge-click" && data.edgeId) {
           bridge.value({
             edgeId: String(data.edgeId),
+            clickedAt: Date.now(),
+          });
+        } else if (data.type === "graph:node-click" && data.nodeId) {
+          bridge.value({
+            nodeId: String(data.nodeId),
             clickedAt: Date.now(),
           });
         }
