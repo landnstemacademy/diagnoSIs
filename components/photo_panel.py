@@ -148,6 +148,38 @@ def _format_source_status(source: SourceResult) -> str:
     return f"{source.source}: unavailable"
 
 
+_CONFIDENCE_BANDS = (
+    (0.75, "green"),
+    (0.50, "orange"),
+    (0.00, "red"),
+)
+
+
+def _confidence_badge_color(confidence: float) -> str:
+    """Map a model score to a traffic-light badge color."""
+    for threshold, color in _CONFIDENCE_BANDS:
+        if confidence >= threshold:
+            return color
+    return _CONFIDENCE_BANDS[-1][1]
+
+
+def _render_confidence_bar(label: str, confidence: float | None) -> None:
+    """Render one ranked condition with a native progress bar and score badge."""
+    safe_label = plain_text(label)
+    if confidence is None:
+        st.markdown(f"**{safe_label}** — model score not available")
+        return
+    score = max(0.0, min(1.0, confidence))
+    label_column, badge_column = st.columns([4, 1], vertical_alignment="center")
+    label_column.markdown(f"**{safe_label}**")
+    badge_column.badge(
+        f"{score:.0%}",
+        color=_confidence_badge_color(score),
+        width="content",
+    )
+    st.progress(score)
+
+
 def _regional_context_items(
     sources: tuple[SourceResult, ...], region: str | None
 ) -> tuple[RegionalContextItem, ...]:
@@ -1518,13 +1550,12 @@ def render_case_results() -> None:
             for rank, suggestion in enumerate(photo.suggestions, start=1):
                 if suggestion.is_uncertain:
                     st.markdown(f"**{rank}. {UNCERTAIN_LABEL}**")
+                    st.caption("Not scored by the model.")
                     continue
-                score = (
-                    f"{suggestion.confidence:.0%}"
-                    if suggestion.confidence is not None
-                    else "not available"
+                _render_confidence_bar(
+                    f"{rank}. {suggestion.condition}",
+                    suggestion.confidence,
                 )
-                st.markdown(f"**{rank}. {suggestion.condition}** — model score {score}")
             st.caption(
                 f"Model: {photo.model_version or 'not recorded'}. Model scores are "
                 "not probabilities that a condition is present. The model supports "
