@@ -208,14 +208,30 @@ def render_ai_discovery(service: KnowledgeGraphService) -> None:
                 terms.append(selected_pollutant)
             news_articles = DuckDuckGoClient().search_environmental_alerts(selected_region, terms=terms or None, limit=8)
 
-            st.write("Querying EPA Envirofacts TRI facilities...")
-            state_abbr = STATE_ABBRS.get(selected_region.lower(), "TN")
-            epa_records = EPAEnvirofactsClient().fetch_tri_observations(state_abbr, limit=8)
+            state_abbr = STATE_ABBRS.get(selected_region.lower())
+            if state_abbr:
+                st.write("Querying EPA Envirofacts TRI facilities...")
+                epa_records = EPAEnvirofactsClient().fetch_tri_observations(
+                    state_abbr, limit=8
+                )
+            else:
+                st.write(
+                    "EPA TRI skipped: no state-specific mapping exists for this region."
+                )
+                epa_records = []
 
-            st.write("Querying National Weather Service observations...")
             centroid = get_state_centroid(selected_region)
-            lat, lon = centroid if centroid else (35.7478, -86.6923)
-            weather_records = NWSWeatherClient().fetch_observations(lat, lon, limit=5)
+            if centroid:
+                st.write("Querying National Weather Service observations...")
+                lat, lon = centroid
+                weather_records = NWSWeatherClient().fetch_observations(
+                    lat, lon, limit=5
+                )
+            else:
+                st.write(
+                    "NWS skipped: no supported regional centroid is available."
+                )
+                weather_records = []
 
             st.write("Searching Europe PMC peer-reviewed studies...")
             cond_term = selected_condition if selected_condition != "All Relevant Conditions" else "dermatitis"

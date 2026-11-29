@@ -69,12 +69,13 @@ def test_europe_pmc_search() -> None:
         "resultList": {
             "result": [
                 {
-                    "title": "Air pollution and atopic eczema",
+                    "title": "Air pollution and <i>atopic eczema</i>",
                     "authorString": "Doe J, et al.",
                     "journalTitle": "Br J Dermatol",
                     "pubYear": "2024",
                     "pmid": "12345678",
                     "citedByCount": 15,
+                    "abstractText": "<p>Air pollution was associated with <i>eczema</i>.</p>",
                 }
             ]
         }
@@ -88,6 +89,8 @@ def test_europe_pmc_search() -> None:
         papers = client.search_condition_exposure("eczema", "particulate matter")
         assert len(papers) == 1
         assert papers[0]["pmid"] == "12345678"
+        assert papers[0]["title"] == "Air pollution and atopic eczema"
+        assert papers[0]["abstractText"] == "Air pollution was associated with eczema."
 
 
 def test_nws_weather_observations() -> None:

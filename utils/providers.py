@@ -22,6 +22,7 @@ STATE_ABBRS: dict[str, str] = {
     "colorado": "CO",
     "connecticut": "CT",
     "delaware": "DE",
+    "district of columbia": "DC",
     "florida": "FL",
     "georgia": "GA",
     "hawaii": "HI",
@@ -85,8 +86,14 @@ class LiveEnvironmentalDataProvider:
     ) -> Any:
         from utils.entities import FetchResult
 
-        region_str = str(context.region or "Tennessee").strip().lower()
-        state_abbr = STATE_ABBRS.get(region_str, "TN")
+        region_str = str(context.region or "").strip().lower()
+        state_abbr = STATE_ABBRS.get(region_str)
+        if state_abbr is None:
+            return FetchResult.unavailable(
+                "Choose a supported U.S. state for EPA TRI records; no state "
+                "will be assumed.",
+                "EPA Envirofacts TRI",
+            )
         cache_key = f"{entity.id}_{state_abbr}_{entity.name.lower()}"
 
         if cache_key in self._cache:
@@ -113,10 +120,6 @@ class LiveEnvironmentalDataProvider:
             if entity_name_lower in (r.pollutant_or_chemical or "").lower()
             or entity_name_lower in (r.station_or_facility_id or "").lower()
         )
-        # If no specific pollutant match is found in facility IDs, associate state facilities to maintain context
-        if not filtered and state_records:
-            filtered = state_records[:3]
-
         self._cache[cache_key] = filtered
 
         if not filtered:
@@ -124,7 +127,7 @@ class LiveEnvironmentalDataProvider:
                 FetchStatus.EMPTY,
                 "EPA Envirofacts TRI",
                 (),
-                f"No TRI release records located for {entity.name} in {state_abbr}.",
+                f"No TRI facility records matched {entity.name} in {state_abbr}.",
             )
 
         return FetchResult(

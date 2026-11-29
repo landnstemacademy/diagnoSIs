@@ -9,6 +9,8 @@ from typing import Any
 
 import requests
 
+from utils.text import plain_text
+
 logger = logging.getLogger(__name__)
 
 DEFAULT_TIMEOUT = 15
@@ -79,7 +81,7 @@ class PubMedClient:
 def _element_text(element: ET.Element | None) -> str:
     if element is None:
         return ""
-    return " ".join("".join(element.itertext()).split())
+    return plain_text(" ".join("".join(element.itertext()).split()))
 
 
 def _parse_article(article: ET.Element) -> dict[str, Any] | None:

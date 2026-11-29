@@ -70,6 +70,26 @@ class KnowledgeGraphService:
     def __init__(self, graph_path: Path = GRAPH_PATH) -> None:
         self._graph_path = graph_path
 
+    def build_semantic_index(self, api_key: str) -> int:
+        """Index the current graph locally using Gemini retrieval embeddings."""
+        from utils.vector_store import GeminiTextEmbedder, SQLiteKnowledgeGraphIndex
+
+        index = SQLiteKnowledgeGraphIndex(self._vector_index_path)
+        return index.build(self.load(), GeminiTextEmbedder(api_key))
+
+    def semantic_search(
+        self, data: KnowledgeGraphData, query: str, api_key: str, limit: int = 100
+    ) -> tuple[EdgeId, ...]:
+        """Find graph claims by meaning instead of exact word matches."""
+        from utils.vector_store import GeminiTextEmbedder, SQLiteKnowledgeGraphIndex
+
+        index = SQLiteKnowledgeGraphIndex(self._vector_index_path)
+        return index.search(data, query, GeminiTextEmbedder(api_key), limit)
+
+    @property
+    def _vector_index_path(self) -> Path:
+        return self._graph_path.with_name("knowledge_graph_vectors.db")
+
     def load(self) -> KnowledgeGraphData:
         # Session cache keeps runtime AI additions isolated until explicit disk persist.
         try:

@@ -2,15 +2,18 @@
 
 import streamlit as st
 
-from components.ai_discovery import render_ai_discovery
-from components.api_explorer import render_api_explorer
 from components.graph_view import render_knowledge_graph
 from components.map_view import render_map_overlay
-from components.photo_panel import render_photo_panel
+from components.photo_panel import (
+    render_case_results,
+    render_case_review_status,
+    render_photo_panel,
+)
+from utils.case_pipeline import CaseAnalysisService
 from utils.graph import KnowledgeGraphService
 
 st.set_page_config(
-    page_title="Regional Diagnosis & Discovery Dashboard",
+    page_title="Regional Case Evidence Dashboard",
     page_icon=":material/biotech:",
     layout="wide",
     initial_sidebar_state="collapsed",
@@ -40,41 +43,72 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
-st.title("Regional Diagnosis & Discovery")
+st.title("Regional Case Evidence")
 st.caption(
-    "A research workspace connecting clinical observations, regional environmental "
-    "exposures, and published evidence. Not for clinical use."
+    "A case-centered research workflow connecting optional context, broad regional "
+    "records, skin-photo suggestions, and published evidence. It does not diagnose; "
+    "case-level decision support requires clinician review."
 )
 service = KnowledgeGraphService()
+case_pipeline = CaseAnalysisService(service)
 
-ai_addon, intake_addon, api_addon, graph_addon = st.columns(4, gap="small")
-with ai_addon, st.popover(
-    "AI Discovery",
-    icon=":material/psychology:",
-    width="stretch",
+intake_addon, review_addon, regional_addon, graph_addon = st.columns(4, gap="small")
+with (
+    intake_addon,
+    st.popover(
+        "Case intake",
+        icon=":material/psychology:",
+        width="stretch",
+    ),
 ):
-    render_ai_discovery(service)
+    render_photo_panel(case_pipeline)
 
-with intake_addon, st.popover(
-    "Case intake",
-    icon=":material/add_a_photo:",
-    width="stretch",
+with (
+    review_addon,
+    st.popover(
+        "Case review",
+        icon=":material/clinical_notes:",
+        width="stretch",
+    ),
 ):
-    render_photo_panel()
+    render_case_review_status()
 
-with api_addon, st.popover(
-    "Live APIs",
-    icon=":material/public:",
-    width="stretch",
+with (
+    regional_addon,
+    st.popover(
+        "Regional evidence",
+        icon=":material/public:",
+        width="stretch",
+    ),
 ):
-    render_api_explorer()
+    st.caption(
+        "Regional lookups run only after Analyze case and only for a selected "
+        "state. EPA TRI represents facility reporting, not ambient concentrations "
+        "or personal exposure. NWS records are forecast context, not exposure data."
+    )
+    st.caption(
+        "The map below shows evidence-linked concepts at schematic regional "
+        "offsets. Ambient-air monitor/AQS data is not configured in this build."
+    )
 
-with graph_addon, st.popover(
-    "Evidence network",
-    icon=":material/hub:",
-    width="stretch",
+with (
+    graph_addon,
+    st.popover(
+        "Evidence network",
+        icon=":material/hub:",
+        width="stretch",
+    ),
 ):
     render_knowledge_graph(service)
 
 with st.container(border=True):
-    render_map_overlay(service)
+    render_case_results()
+
+with st.container(border=True):
+    selected_region = st.session_state.get("case_region")
+    default_region = (
+        selected_region
+        if isinstance(selected_region, str) and selected_region != "Not specified"
+        else None
+    )
+    render_map_overlay(service, default_region=default_region)

@@ -37,7 +37,9 @@ def test_hex_to_rgb() -> None:
     assert custom[:3] == [255, 255, 255]
 
 
-def test_build_geospatial_graph_data() -> None:
+def test_build_geospatial_graph_data_shows_region_associations_as_schematic_nodes() -> (
+    None
+):
     data = KnowledgeGraphData(
         title="Test Graph",
         description="Test",
@@ -77,22 +79,33 @@ def test_build_geospatial_graph_data() -> None:
     assert reg_node["lon"] == STATE_CENTROIDS["tennessee"][1]
     assert "Tennessee" in reg_node["tooltip_text"]
 
+    evidence_node = next(n for n in geo["nodes"] if n["graph_node_id"] == "cond_1")
+    assert evidence_node["name"] == "Eczema"
+    assert evidence_node["location_scope"] == "schematic regional association"
+    assert evidence_node["anchor_region"] == "Tennessee"
+    assert evidence_node["coordinates"] != list(reversed(STATE_CENTROIDS["tennessee"]))
+    assert "not a precise location" in evidence_node["tooltip_text"]
+
     arc = geo["arcs"][0]
-    assert arc["source_id"] == "cond_1"
-    assert arc["target_id"] == "reg_1"
-    assert len(arc["source_position"]) == 2
-    assert len(arc["target_position"]) == 2
-    assert "reported in" in arc["tooltip_text"]
-    assert "Eczema" in arc["tooltip_text"]
+    assert arc["id"] == "edge_1"
+    assert arc["region"] == "Tennessee"
+    assert arc["relationship"] == "reported in"
+    assert "schematic" in arc["tooltip_text"]
+    assert geo["node_coords"] == {"reg_1": STATE_CENTROIDS["tennessee"]}
 
 
-def test_unlocated_entities_are_not_placed_in_tennessee() -> None:
+def test_non_geographic_nodes_without_region_links_remain_in_graph_inset_only() -> None:
     data = KnowledgeGraphData(
         title="Test Graph",
         description="Test",
         generated_at="2026-11-22",
         model="test",
         nodes=(
+            GraphNodeRecord(
+                id=NodeId("reg_1"),
+                name="Tennessee",
+                entity_type=EntityType.REGION,
+            ),
             GraphNodeRecord(
                 id=NodeId("unmapped_1"),
                 name="Unmapped entity",
@@ -104,4 +117,6 @@ def test_unlocated_entities_are_not_placed_in_tennessee() -> None:
 
     geo = build_geospatial_graph_data(data)
 
-    assert geo["nodes"] == []
+    assert [node["id"] for node in geo["nodes"]] == ["reg_1"]
+    assert geo["node_coords"] == {"reg_1": STATE_CENTROIDS["tennessee"]}
+    assert geo["arcs"] == []

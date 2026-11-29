@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from typing import Any
 
 from utils.entities import Entity, FetchContext, entity_from_record
@@ -103,49 +104,51 @@ def get_state_centroid(state_name: str) -> tuple[float, float] | None:
 def build_geospatial_graph_data(
     data: KnowledgeGraphData, context: FetchContext | None = None
 ) -> dict[str, Any]:
-    """Projects knowledge graph nodes and relationships to geographic coordinates."""
-    entities: dict[str, Entity] = {node.id: entity_from_record(node) for node in data.nodes}
+    """Build geographic markers and schematic region-level graph associations."""
+    entities: dict[str, Entity] = {
+        node.id: entity_from_record(node) for node in data.nodes
+    }
 
     node_coords: dict[str, tuple[float, float]] = {}
-    region_nodes: list[Entity] = [e for e in entities.values() if e.entity_type.value == "region"]
+    region_nodes: list[Entity] = [
+        e for e in entities.values() if e.entity_type.value == "region"
+    ]
 
-    # Assign region entities to exact state centroids.
+    # State and territory entities have known centroids; graph concepts do not.
     for reg in region_nodes:
         coords = get_state_centroid(reg.name)
         if coords:
             node_coords[reg.id] = coords
 
-    for node_id in entities:
-        if node_id in node_coords:
+    # Build unique concept-to-region anchors only from explicit graph relationships.
+    associations: dict[str, set[str]] = {}
+    association_edges: list[tuple[Any, str, str]] = []
+    for edge in data.edges:
+        source_region = edge.source_id in node_coords
+        target_region = edge.target_id in node_coords
+        if source_region == target_region:
             continue
-
-        associated_coords: set[tuple[float, float]] = set()
-        for edge in data.edges:
-            if edge.source_id == node_id and edge.target_id in node_coords:
-                associated_coords.add(node_coords[edge.target_id])
-            elif edge.target_id == node_id and edge.source_id in node_coords:
-                associated_coords.add(node_coords[edge.source_id])
-
-        if associated_coords:
-            node_coords[node_id] = (
-                sum(lat for lat, _ in associated_coords) / len(associated_coords),
-                sum(lon for _, lon in associated_coords) / len(associated_coords),
-            )
+        region_id = edge.source_id if source_region else edge.target_id
+        entity_id = edge.target_id if source_region else edge.source_id
+        if entities[entity_id].entity_type.value == "region":
             continue
+        associations.setdefault(region_id, set()).add(entity_id)
+        association_edges.append((edge, region_id, entity_id))
 
-        edge_region_coords = {
-            coords
-            for edge in data.edges
-            if edge.source_id == node_id or edge.target_id == node_id
-            if (coords := get_state_centroid(edge.region or "")) is not None
-        }
-        if edge_region_coords:
-            node_coords[node_id] = (
-                sum(lat for lat, _ in edge_region_coords) / len(edge_region_coords),
-                sum(lon for _, lon in edge_region_coords) / len(edge_region_coords),
-            )
+    association_coords: dict[tuple[str, str], tuple[float, float]] = {}
+    for region_id, entity_ids in associations.items():
+        center_lat, center_lon = node_coords[region_id]
+        ordered_ids = sorted(entity_ids)
+        count = len(ordered_ids)
+        radius = min(0.65, 0.22 + count * 0.012)
+        for index, entity_id in enumerate(ordered_ids):
+            angle = 2 * math.pi * index / count
+            latitude = center_lat + radius * math.sin(angle)
+            longitude_scale = max(math.cos(math.radians(center_lat)), 0.2)
+            longitude = center_lon + radius * math.cos(angle) / longitude_scale
+            association_coords[(region_id, entity_id)] = (latitude, longitude)
 
-    # Compile node records for Pydeck ScatterplotLayer.
+    # Region markers are exact centroid anchors. Other graph symbols are schematic.
     node_records: list[dict[str, Any]] = []
     for node_id, ent in entities.items():
         if node_id not in node_coords:
@@ -165,23 +168,62 @@ def build_geospatial_graph_data(
                 "size": 18 if ent.entity_type.value == "region" else 12,
                 "description": desc,
                 "tooltip_text": f"{ent.name} ({ent.entity_type.label})\n{desc}",
+                "location_scope": "region centroid",
+                "anchor_region": ent.name,
+                "graph_node_id": ent.id,
             }
         )
 
-    # Compile arc records for Pydeck ArcLayer.
-    arc_records: list[dict[str, Any]] = []
-    for edge in data.edges:
-        if edge.source_id not in node_coords or edge.target_id not in node_coords:
-            continue
-        src_lat, src_lon = node_coords[edge.source_id]
-        tgt_lat, tgt_lon = node_coords[edge.target_id]
+    association_records: list[dict[str, Any]] = []
+    for region_id, entity_ids in associations.items():
+        region = entities[region_id]
+        for entity_id in sorted(entity_ids):
+            ent = entities[entity_id]
+            lat, lon = association_coords[(region_id, entity_id)]
+            association_records.append(
+                {
+                    "id": f"{ent.id}@{region.id}",
+                    "graph_node_id": ent.id,
+                    "name": ent.name,
+                    "entity_type": ent.entity_type.label,
+                    "lat": lat,
+                    "lon": lon,
+                    "coordinates": [lon, lat],
+                    "color": hex_to_rgb(ent.node_color),
+                    "size": 12,
+                    "description": ent.description
+                    or f"{ent.entity_type.label} in graph",
+                    "location_scope": "schematic regional association",
+                    "anchor_region": region.name,
+                    "tooltip_text": (
+                        f"{ent.name} ({ent.entity_type.label})\n"
+                        f"Associated with {region.name} in graph evidence.\n"
+                        "Symbol is offset from the state centroid for visibility; "
+                        "it is not a precise location."
+                    ),
+                }
+            )
 
+    node_records.extend(association_records)
+
+    # Show each source graph edge between the region and its associated concept.
+    arc_records: list[dict[str, Any]] = []
+    for edge, region_id, entity_id in association_edges:
+        region = entities[region_id]
+        ent = entities[entity_id]
         state = (
             EvidenceState(edge.evidence_state)
             if isinstance(edge.evidence_state, str)
             else edge.evidence_state
         )
-        rgb = hex_to_rgb(state.color)
+        region_lat, region_lon = node_coords[region_id]
+        entity_lat, entity_lon = association_coords[(region_id, entity_id)]
+        if edge.source_id == region_id:
+            source_position = [region_lon, region_lat]
+            target_position = [entity_lon, entity_lat]
+        else:
+            source_position = [entity_lon, entity_lat]
+            target_position = [region_lon, region_lat]
         src_name = entities[edge.source_id].name
         tgt_name = entities[edge.target_id].name
         summary_text = edge.summary or f"{src_name} relates to {tgt_name}"
@@ -193,15 +235,22 @@ def build_geospatial_graph_data(
                 "target_id": edge.target_id,
                 "source_name": src_name,
                 "target_name": tgt_name,
-                "source_position": [src_lon, src_lat],
-                "target_position": [tgt_lon, tgt_lat],
-                "color": rgb,
+                "source_position": source_position,
+                "target_position": target_position,
+                "color": hex_to_rgb(state.color),
                 "relationship": edge.relationship_label,
                 "summary": summary_text,
-                "citation": edge.source_citation or edge.source_title or "Consolidated surveillance",
+                "citation": edge.source_citation
+                or edge.source_title
+                or "Consolidated surveillance",
+                "region": region.name,
+                "entity_name": ent.name,
+                "location_scope": "schematic regional association",
                 "tooltip_text": (
                     f"{edge.relationship_label}: {src_name} -> {tgt_name}\n"
-                    f"[{state.label}] {summary_text}"
+                    f"[{state.label}] {summary_text}\n"
+                    f"Region-level association: {region.name}. "
+                    "The offset is schematic, not a precise entity location."
                 ),
             }
         )
@@ -210,4 +259,5 @@ def build_geospatial_graph_data(
         "nodes": node_records,
         "arcs": arc_records,
         "node_coords": node_coords,
+        "associations": association_records,
     }

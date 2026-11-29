@@ -36,6 +36,43 @@ def test_live_environmental_provider_fetches_records() -> None:
     assert res.records[0].station_or_facility_id == "FAC-1"
 
 
+def test_live_environmental_provider_does_not_assume_tennessee() -> None:
+    mock_epa = MagicMock()
+    provider = LiveEnvironmentalDataProvider(epa_client=mock_epa)
+    entity = PollutantEntity(id=NodeId("pollutant_1"), name="Benzene")
+
+    results = (
+        provider.fetch_for(entity, FetchContext()),
+        provider.fetch_for(entity, FetchContext(region="Texas Gulf Coast")),
+    )
+
+    assert all(result.status == FetchStatus.UNAVAILABLE for result in results)
+    assert all(
+        "no state will be assumed" in (result.message or "") for result in results
+    )
+    mock_epa.fetch_tri_observations.assert_not_called()
+
+
+def test_live_environmental_provider_does_not_attach_unmatched_facilities() -> None:
+    mock_epa = MagicMock()
+    mock_epa.fetch_tri_observations.return_value = [
+        EnvironmentalObservation(
+            id="tri_unrelated",
+            source="EPA Envirofacts TRI",
+            station_or_facility_id="FAC-1",
+            pollutant_or_chemical="Toxic Chemical Release (TRI)",
+        )
+    ]
+    provider = LiveEnvironmentalDataProvider(epa_client=mock_epa)
+    entity = PollutantEntity(id=NodeId("pollutant_1"), name="Benzene")
+
+    result = provider.fetch_for(entity, FetchContext(region="Tennessee"))
+
+    assert result.status == FetchStatus.EMPTY
+    assert result.records == ()
+    assert "No TRI facility records matched" in (result.message or "")
+
+
 def test_live_literature_provider_caching() -> None:
     mock_pmc = MagicMock()
     mock_pmc.search.return_value = [{"title": "Study A", "pmid": "999"}]
@@ -53,7 +90,9 @@ def test_live_literature_provider_caching() -> None:
 
 def test_pollutant_entity_fetch_with_provider() -> None:
     mock_provider = MagicMock()
-    mock_provider.fetch_for.return_value = MagicMock(status=FetchStatus.OK, records=(1, 2))
+    mock_provider.fetch_for.return_value = MagicMock(
+        status=FetchStatus.OK, records=(1, 2)
+    )
 
     registry = ProviderRegistry(environmental=mock_provider)
     ctx = FetchContext(providers=registry, region="Tennessee")

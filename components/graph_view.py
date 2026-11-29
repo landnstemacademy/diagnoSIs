@@ -1,5 +1,6 @@
 """Draws the evidence graph, filters, and source details."""
 
+import sqlite3
 from collections.abc import Mapping
 from dataclasses import asdict, is_dataclass
 
@@ -7,8 +8,10 @@ import streamlit as st
 from pyvis.network import Network
 
 from components.graph_component import graph_component
+from utils.exports import evidence_csv, evidence_markdown, graph_json
 from utils.graph import GraphEdge, GraphNode, GraphView, KnowledgeGraphService
 from utils.models import ClaimFilters, EdgeId, EvidenceState, FetchStatus
+from utils.text import plain_text
 
 GRAPH_OPTIONS = """
 {
@@ -74,8 +77,8 @@ network.on("selectEdge", function (params) {
 
 def _edge_label(edge: GraphEdge) -> str:
     return (
-        f"{edge.source.name} to {edge.target.name}: "
-        f"{edge.record.relationship_label} [{edge.state.label}]"
+        f"{plain_text(edge.source.name)} to {plain_text(edge.target.name)}: "
+        f"{plain_text(edge.record.relationship_label)} [{edge.state.label}]"
     )
 
 
@@ -88,12 +91,12 @@ def _fetch_label(status: FetchStatus) -> str:
 
 
 def _node_tooltip(node: GraphNode) -> str:
-    tooltip = f"{node.label} ({node.entity_type.label})"
+    tooltip = f"{plain_text(node.label)} ({node.entity_type.label})"
     tooltip += f". {_fetch_label(node.fetch_status)}"
     if node.fetch_status == FetchStatus.OK:
         tooltip += f": {node.fetch_record_count} record(s)"
     elif node.fetch_message:
-        tooltip += f": {node.fetch_message}"
+        tooltip += f": {plain_text(node.fetch_message)}"
     return tooltip
 
 
@@ -186,7 +189,8 @@ def _show_edge(edge: GraphEdge, nodes: tuple[GraphNode, ...]) -> None:
     state = edge.state
     record = edge.record
     st.markdown(
-        f"### {edge.source.name} -> {edge.target.name}\n{record.relationship_label}"
+        f"### {plain_text(edge.source.name)} -> {plain_text(edge.target.name)}\n"
+        f"{plain_text(record.relationship_label)}"
     )
     st.markdown(
         f'<span style="background:{state.color}; color:#ffffff; '
@@ -201,20 +205,22 @@ def _show_edge(edge: GraphEdge, nodes: tuple[GraphNode, ...]) -> None:
         )
 
     if record.summary:
-        st.markdown(record.summary)
+        st.markdown(plain_text(record.summary))
 
     if record.source_title and record.source_url:
-        st.markdown(f"**Source:** [{record.source_title}]({record.source_url})")
+        st.markdown(
+            f"**Source:** [{plain_text(record.source_title)}]({record.source_url})"
+        )
     elif record.source_title:
-        st.markdown(f"**Source:** {record.source_title}")
+        st.markdown(f"**Source:** {plain_text(record.source_title)}")
     else:
         st.caption("No source recorded.")
     if record.source_citation:
-        st.caption(record.source_citation)
+        st.caption(plain_text(record.source_citation))
 
     if record.supporting_text:
         st.markdown("**Supporting passage**")
-        st.info(record.supporting_text)
+        st.info(plain_text(record.supporting_text))
 
     details = [
         ("Study type", record.study_type),
@@ -225,7 +231,11 @@ def _show_edge(edge: GraphEdge, nodes: tuple[GraphNode, ...]) -> None:
         ("Result direction", record.result_direction),
         ("Limitations", record.limitations),
     ]
-    lines = [f"- **{label}:** {value}" for label, value in details if value]
+    lines = [
+        f"- **{label}:** {plain_text(value)}"
+        for label, value in details
+        if value
+    ]
     if lines:
         st.markdown("**Study details**\n" + "\n".join(lines))
 
@@ -235,7 +245,7 @@ def _show_edge(edge: GraphEdge, nodes: tuple[GraphNode, ...]) -> None:
             f"on {record.review_date or 'not recorded'}"
         )
     if record.review_notes:
-        st.caption(record.review_notes)
+        st.caption(plain_text(record.review_notes))
 
     with st.expander("Fetched entity data", expanded=False):
         node_map = {node.id: node for node in nodes}
@@ -278,6 +288,38 @@ def render_knowledge_graph(service: KnowledgeGraphService) -> None:
             value=st.session_state.get("graph_search_input", ""),
             key="graph_search_input",
         )
+        semantic_search = st.checkbox(
+            "Search by meaning (Gemini embeddings)",
+            help="Semantic search sends the query to Gemini and uses a local SQLite vector index.",
+            key="graph_semantic_search",
+        )
+        if semantic_search:
+            st.caption(
+                "Building the index sends graph claim text to Gemini. The resulting vectors "
+                "stay in data/knowledge_graph_vectors.db."
+            )
+            if st.button("Build/update semantic index", key="build_graph_vector_index"):
+                try:
+                    from utils.ai.config import get_gemini_api_key
+
+                    api_key = get_gemini_api_key()
+                    if not api_key:
+                        st.error(
+                            "Configure a Gemini API key in AI Discovery before building the index."
+                        )
+                    else:
+                        with st.spinner("Embedding graph claims..."):
+                            indexed_count = service.build_semantic_index(api_key)
+                except ImportError:
+                    st.error(
+                        "Semantic indexing requires the full local Python app; "
+                        "it is unavailable in the offline browser demo."
+                    )
+                except (RuntimeError, ValueError, sqlite3.Error) as error:
+                    st.error(f"Could not build the semantic index: {error}")
+                else:
+                    if api_key:
+                        st.success(f"Indexed {indexed_count} graph claims.")
         states = st.multiselect(
             "Evidence state",
             options=available_states,
@@ -299,6 +341,63 @@ def render_knowledge_graph(service: KnowledgeGraphService) -> None:
         search=search,
     )
     filtered = service.filter_edges(data, filters)
+    if semantic_search and search.strip():
+        try:
+            from utils.ai.config import get_gemini_api_key
+            from utils.vector_store import VectorIndexNotReadyError
+        except ImportError:
+            st.error(
+                "Semantic search requires the full local Python app; "
+                "it is unavailable in the offline browser demo."
+            )
+            return
+        api_key = get_gemini_api_key()
+        if not api_key:
+            st.error("Configure a Gemini API key in AI Discovery to search by meaning.")
+            return
+        try:
+            matching_ids = service.semantic_search(data, search, api_key)
+        except VectorIndexNotReadyError as error:
+            st.warning(str(error))
+            return
+        except (RuntimeError, ValueError, sqlite3.Error) as error:
+            st.error(f"Semantic search failed: {error}")
+            return
+        filtered_by_id = {edge.id: edge for edge in filtered}
+        filtered = tuple(
+            filtered_by_id[edge_id]
+            for edge_id in matching_ids
+            if edge_id in filtered_by_id
+        )
+
+    with st.expander("Export evidence", expanded=False):
+        st.caption(
+            "Exports contain the knowledge graph and selected evidence only; "
+            "case intake and photos are not included."
+        )
+        export_cols = st.columns(3)
+        export_cols[0].download_button(
+            "Markdown summary",
+            data=evidence_markdown(data, filtered),
+            file_name="evidence-summary.md",
+            mime="text/markdown",
+            use_container_width=True,
+        )
+        export_cols[1].download_button(
+            "Evidence CSV",
+            data=evidence_csv(data, filtered),
+            file_name="evidence.csv",
+            mime="text/csv",
+            use_container_width=True,
+        )
+        export_cols[2].download_button(
+            "Graph JSON",
+            data=graph_json(data),
+            file_name="knowledge-graph.json",
+            mime="application/json",
+            use_container_width=True,
+        )
+
     if not filtered:
         st.subheader("Evidence network")
         st.caption(

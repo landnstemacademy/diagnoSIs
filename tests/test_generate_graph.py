@@ -6,15 +6,57 @@ from utils.graph import GRAPH_PATH, parse_knowledge_graph
 from utils.models import EntityType
 
 EXPECTED_STATES = {
-    "Alabama", "Alaska", "Arizona", "Arkansas", "California", "Colorado",
-    "Connecticut", "Delaware", "District of Columbia", "Florida", "Georgia",
-    "Hawaii", "Idaho", "Illinois", "Indiana", "Iowa", "Kansas", "Kentucky",
-    "Louisiana", "Maine", "Maryland", "Massachusetts", "Michigan", "Minnesota",
-    "Mississippi", "Missouri", "Montana", "Nebraska", "Nevada", "New Hampshire",
-    "New Jersey", "New Mexico", "New York", "North Carolina", "North Dakota",
-    "Ohio", "Oklahoma", "Oregon", "Pennsylvania", "Rhode Island",
-    "South Carolina", "South Dakota", "Tennessee", "Texas", "Utah", "Vermont",
-    "Virginia", "Washington", "West Virginia", "Wisconsin", "Wyoming",
+    "Alabama",
+    "Alaska",
+    "Arizona",
+    "Arkansas",
+    "California",
+    "Colorado",
+    "Connecticut",
+    "Delaware",
+    "District of Columbia",
+    "Florida",
+    "Georgia",
+    "Hawaii",
+    "Idaho",
+    "Illinois",
+    "Indiana",
+    "Iowa",
+    "Kansas",
+    "Kentucky",
+    "Louisiana",
+    "Maine",
+    "Maryland",
+    "Massachusetts",
+    "Michigan",
+    "Minnesota",
+    "Mississippi",
+    "Missouri",
+    "Montana",
+    "Nebraska",
+    "Nevada",
+    "New Hampshire",
+    "New Jersey",
+    "New Mexico",
+    "New York",
+    "North Carolina",
+    "North Dakota",
+    "Ohio",
+    "Oklahoma",
+    "Oregon",
+    "Pennsylvania",
+    "Rhode Island",
+    "South Carolina",
+    "South Dakota",
+    "Tennessee",
+    "Texas",
+    "Utah",
+    "Vermont",
+    "Virginia",
+    "Washington",
+    "West Virginia",
+    "Wisconsin",
+    "Wyoming",
 }
 
 
@@ -34,9 +76,7 @@ def test_local_generation_adds_nationwide_coverage_and_preserves_existing_graph(
     generate_local_graph(output)
     graph = parse_knowledge_graph(json.loads(output.read_text(encoding="utf-8")))
     regions = {
-        node.name
-        for node in graph.nodes
-        if node.entity_type == EntityType.REGION
+        node.name for node in graph.nodes if node.entity_type == EntityType.REGION
     }
     covered_regions = {
         next(node.name for node in graph.nodes if node.id == edge.target_id)
@@ -53,11 +93,14 @@ def test_local_generation_adds_nationwide_coverage_and_preserves_existing_graph(
 
     map_data = build_geospatial_graph_data(graph)
     map_region_names = {
-        node["name"]
-        for node in map_data["nodes"]
-        if node["entity_type"] == "Region"
+        node["name"] for node in map_data["nodes"] if node["entity_type"] == "Region"
     }
     assert EXPECTED_STATES <= map_region_names
+    assert any(
+        node["location_scope"] == "schematic regional association"
+        for node in map_data["nodes"]
+    )
+    assert map_data["arcs"]
     map_nodes_by_id = {node["id"]: node for node in map_data["nodes"]}
     state_nodes = {
         node.name: node

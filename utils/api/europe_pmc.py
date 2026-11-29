@@ -7,6 +7,8 @@ from typing import Any
 
 import requests
 
+from utils.text import plain_text
+
 logger = logging.getLogger(__name__)
 
 DEFAULT_TIMEOUT = 10
@@ -44,7 +46,22 @@ class EuropePMCClient:
             data = resp.json()
             result_list = data.get("resultList", {}).get("result", [])
             if isinstance(result_list, list):
-                return result_list
+                cleaned = []
+                for record in result_list:
+                    if not isinstance(record, dict):
+                        continue
+                    paper = dict(record)
+                    for field in (
+                        "title",
+                        "authorString",
+                        "journalTitle",
+                        "abstractText",
+                    ):
+                        value = paper.get(field)
+                        if isinstance(value, str):
+                            paper[field] = plain_text(value)
+                    cleaned.append(paper)
+                return cleaned
             return []
         except (requests.RequestException, ValueError) as exc:
             logger.warning("Europe PMC query failed for '%s': %s", query, exc)
