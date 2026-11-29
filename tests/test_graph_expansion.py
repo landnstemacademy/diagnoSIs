@@ -1,6 +1,7 @@
 """Unit tests for the expanded knowledge graph and dynamic service operations."""
 
 from utils.graph import GRAPH_PATH, KnowledgeGraphService, load_knowledge_graph
+from utils.image import CONDITION_NAMES, condition_graph_terms
 from utils.models import (
     EdgeId,
     EntityType,
@@ -30,6 +31,85 @@ def test_expanded_knowledge_graph_edge_referential_integrity() -> None:
     for edge in kg.edges:
         assert edge.source_id in node_ids, f"Edge {edge.id} source {edge.source_id} not in nodes"
         assert edge.target_id in node_ids, f"Edge {edge.id} target {edge.target_id} not in nodes"
+
+
+def test_curated_skin_claims_have_sources_and_causality_limits() -> None:
+    graph = load_knowledge_graph(GRAPH_PATH)
+    node_names = {node.id: node.name for node in graph.nodes}
+    skin_names = {
+        "Cellulitis",
+        "Impetigo",
+        "Folliculitis",
+        "Tinea Corporis",
+        "Cutaneous Larva Migrans",
+        "Chickenpox",
+        "Shingles",
+        "Vibriosis",
+        "Onychomycosis",
+        "Cutaneous warts",
+        "Molluscum contagiosum",
+        "Herpes simplex",
+    }
+    skin_ids = {node_id for node_id, name in node_names.items() if name in skin_names}
+    skin_edges = [
+        edge
+        for edge in graph.edges
+        if edge.source_id in skin_ids or edge.target_id in skin_ids
+    ]
+
+    assert len(skin_edges) >= 40
+    assert all(
+        edge.source_title and edge.source_url and edge.source_citation
+        for edge in skin_edges
+    )
+    assert all(
+        edge.evidence_state in {EvidenceState.PROPOSED, EvidenceState.LIMITED}
+        for edge in skin_edges
+    )
+    assert all(
+        not edge.source_url.endswith("/journal-ref")
+        for edge in skin_edges
+        if edge.source_url
+    )
+    assert not {
+        "literature_orbital_cellulitis",
+        "literature_dissecting_cellulitis_of_the_scalp",
+    } & {node.id for node in graph.nodes}
+
+    climate_edge = next(
+        edge for edge in skin_edges if edge.id == "curated_impetigo_hot_humid_climate"
+    )
+    assert climate_edge.evidence_state is EvidenceState.LIMITED
+    assert "does not establish that weather caused a case" in (
+        climate_edge.limitations or ""
+    )
+    cattle_edge = next(
+        edge
+        for edge in skin_edges
+        if edge.id == "curated_cattle_hookworm_larva_migrans"
+    )
+    assert cattle_edge.evidence_state is EvidenceState.PROPOSED
+    assert "local cattle breed" in (cattle_edge.limitations or "")
+    transmission_edge = next(
+        edge
+        for edge in skin_edges
+        if edge.id == "curated_shingles_can_transmit_chickenpox"
+    )
+    assert "not shingles" in (transmission_edge.limitations or "")
+
+
+def test_every_photo_label_resolves_to_existing_graph_concepts() -> None:
+    graph = load_knowledge_graph(GRAPH_PATH)
+    graph_names = {
+        value.casefold()
+        for node in graph.nodes
+        for value in (node.name, *node.aliases)
+    }
+
+    for label in CONDITION_NAMES.values():
+        assert all(
+            term.casefold() in graph_names for term in condition_graph_terms(label)
+        ), label
 
 
 def test_knowledge_graph_service_add_nodes_and_edges() -> None:

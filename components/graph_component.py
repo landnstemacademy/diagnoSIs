@@ -1,4 +1,4 @@
-"""Embeds the interactive graph and returns clicked edge events."""
+"""Embeds the interactive graph and returns clicked node or edge events."""
 
 from collections.abc import Mapping
 from pathlib import Path

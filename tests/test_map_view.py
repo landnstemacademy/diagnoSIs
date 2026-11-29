@@ -3,12 +3,16 @@ from unittest.mock import patch
 from components.map_view import (
     _add_semantic_matches_to_map,
     _build_graph_inset,
+    _build_region_overview,
     _cached_nws_region_record,
     _epa_target_state,
     _fetch_nws_weather_records,
     _filter_data_for_condition,
+    _filter_data_for_node,
+    _fit_region_view,
 )
 from utils.geo import build_geospatial_graph_data
+from utils.graph import GRAPH_PATH, load_knowledge_graph
 from utils.models import (
     EdgeId,
     EntityType,
@@ -72,6 +76,72 @@ def test_graph_inset_prefers_reviewed_direct_connections_and_is_bounded() -> Non
 
     assert {node.id for node in nodes} == {NodeId("condition"), NodeId("region")}
     assert [edge.id for edge in edges] == [EdgeId("reviewed")]
+
+
+def test_region_overview_aggregates_state_links_without_mapping_disease_burden() -> None:
+    data = KnowledgeGraphData(
+        title="Test graph",
+        description=None,
+        generated_at="2026-11-28",
+        model="test",
+        nodes=(
+            GraphNodeRecord(
+                NodeId("tennessee"),
+                "Tennessee",
+                EntityType.REGION,
+            ),
+            GraphNodeRecord(
+                NodeId("new_york_city"),
+                "New York City",
+                EntityType.REGION,
+            ),
+            GraphNodeRecord(
+                NodeId("guam"),
+                "Guam",
+                EntityType.REGION,
+            ),
+            GraphNodeRecord(
+                NodeId("impetigo"),
+                "Impetigo",
+                EntityType.CONDITION,
+            ),
+            GraphNodeRecord(
+                NodeId("staph"),
+                "Staphylococcus aureus",
+                EntityType.ORGANISM,
+            ),
+        ),
+        edges=(
+            GraphEdgeRecord(
+                EdgeId("tennessee-impetigo"),
+                NodeId("tennessee"),
+                NodeId("impetigo"),
+                "reported_in",
+                EvidenceState.PROPOSED,
+            ),
+            GraphEdgeRecord(
+                EdgeId("tennessee-staph"),
+                NodeId("tennessee"),
+                NodeId("staph"),
+                "reported_in",
+                EvidenceState.REVIEWED_SUPPORT,
+            ),
+        ),
+    )
+    geo_data = build_geospatial_graph_data(data)
+
+    overview = _build_region_overview(geo_data, data, selected_region="Tennessee")
+
+    assert {region["name"] for region in overview} == {"Tennessee", "Guam"}
+    tennessee = next(region for region in overview if region["name"] == "Tennessee")
+    guam = next(region for region in overview if region["name"] == "Guam")
+    assert tennessee["graph_concept_count"] == 2
+    assert tennessee["graph_link_count"] == 2
+    assert tennessee["color"] == [234, 88, 12, 240]
+    assert "not disease incidence" in tennessee["tooltip_text"]
+    assert "\n" in tennessee["tooltip_text"]
+    assert "\\n" not in tennessee["tooltip_text"]
+    assert guam["graph_concept_count"] == 0
 
 
 def test_semantic_matches_are_added_as_filter_context_not_geographic_claims() -> None:
@@ -242,6 +312,111 @@ def test_condition_focus_limits_map_to_condition_and_geographic_evidence() -> No
         EdgeId("organism-region"),
     }
 
+    node_focused = _filter_data_for_node(data, NodeId("staph"))
+    assert {node.id for node in node_focused.nodes} == {
+        NodeId("impetigo"),
+        NodeId("staph"),
+        NodeId("tennessee"),
+    }
+    assert {edge.id for edge in node_focused.edges} == {
+        EdgeId("condition-organism"),
+        EdgeId("organism-region"),
+    }
+
+
+def test_combined_condition_focus_includes_each_conditions_neighbors() -> None:
+    data = KnowledgeGraphData(
+        title="Combined condition graph",
+        description=None,
+        generated_at="",
+        model="test",
+        nodes=(
+            GraphNodeRecord(NodeId("cellulitis"), "Cellulitis", EntityType.CONDITION),
+            GraphNodeRecord(NodeId("impetigo"), "Impetigo", EntityType.CONDITION),
+            GraphNodeRecord(NodeId("strep"), "Streptococcus", EntityType.ORGANISM),
+            GraphNodeRecord(NodeId("staph"), "Staphylococcus", EntityType.ORGANISM),
+            GraphNodeRecord(NodeId("tennessee"), "Tennessee", EntityType.REGION),
+            GraphNodeRecord(NodeId("ohio"), "Ohio", EntityType.REGION),
+        ),
+        edges=(
+            GraphEdgeRecord(
+                EdgeId("cellulitis-organism"),
+                NodeId("strep"),
+                NodeId("cellulitis"),
+                "associated_with",
+            ),
+            GraphEdgeRecord(
+                EdgeId("impetigo-organism"),
+                NodeId("staph"),
+                NodeId("impetigo"),
+                "associated_with",
+            ),
+            GraphEdgeRecord(
+                EdgeId("organism-tennessee"),
+                NodeId("strep"),
+                NodeId("tennessee"),
+                "reported_in",
+            ),
+            GraphEdgeRecord(
+                EdgeId("organism-ohio"),
+                NodeId("staph"),
+                NodeId("ohio"),
+                "reported_in",
+            ),
+        ),
+    )
+
+    focused = _filter_data_for_condition(data, ("Cellulitis", "Impetigo"))
+
+    assert focused is not None
+    assert {node.id for node in focused.nodes} == {
+        NodeId("cellulitis"),
+        NodeId("impetigo"),
+        NodeId("strep"),
+        NodeId("staph"),
+        NodeId("tennessee"),
+        NodeId("ohio"),
+    }
+    assert {edge.id for edge in focused.edges} == {
+        EdgeId("cellulitis-organism"),
+        EdgeId("impetigo-organism"),
+        EdgeId("organism-tennessee"),
+        EdgeId("organism-ohio"),
+    }
+
+
+def test_bundled_varicella_surveillance_is_reachable_from_chickenpox() -> None:
+    graph = load_knowledge_graph(GRAPH_PATH)
+
+    focused = _filter_data_for_condition(graph, ("Chickenpox", "Varicella"))
+
+    assert focused is not None
+    surveillance_edges = [
+        edge
+        for edge in focused.edges
+        if str(edge.id).startswith("surveillance_varicella_disease_")
+    ]
+    assert len(surveillance_edges) >= 30
+    assert all(
+        edge.evidence_state is EvidenceState.LIMITED
+        and "cumulative year-to-date" in (edge.summary or "")
+        and "not causation or prevalence" in (edge.summary or "")
+        for edge in surveillance_edges
+    )
+
+
+def test_region_view_fits_focused_area_including_antimeridian_regions() -> None:
+    single_region_view = _fit_region_view(["Tennessee"])
+    assert single_region_view is not None
+    assert abs(single_region_view[0] - 35.747845) < 0.001
+    assert abs(single_region_view[1] - (-86.692345)) < 0.001
+    assert 1.5 <= single_region_view[2] <= 6.5
+
+    broad_view = _fit_region_view(["California", "Guam"])
+    assert broad_view is not None
+    assert abs(broad_view[1] - (-167.443932)) < 0.001
+    assert broad_view[2] < single_region_view[2]
+
 
 def test_condition_focus_returns_none_for_unknown_condition() -> None:
     data = KnowledgeGraphData(
@@ -254,6 +429,32 @@ def test_condition_focus_returns_none_for_unknown_condition() -> None:
     )
 
     assert _filter_data_for_condition(data, "Unknown") is None
+
+
+def test_condition_focus_does_not_guess_when_alias_is_ambiguous() -> None:
+    data = KnowledgeGraphData(
+        title="Ambiguous alias graph",
+        description=None,
+        generated_at="",
+        model="test",
+        nodes=(
+            GraphNodeRecord(
+                NodeId("condition_one"),
+                "Condition One",
+                EntityType.CONDITION,
+                aliases=("Shared name",),
+            ),
+            GraphNodeRecord(
+                NodeId("condition_two"),
+                "Condition Two",
+                EntityType.CONDITION,
+                aliases=("Shared name",),
+            ),
+        ),
+        edges=(),
+    )
+
+    assert _filter_data_for_condition(data, "Shared name") is None
 
 
 def test_nws_map_fetches_each_region_and_caches_results() -> None:

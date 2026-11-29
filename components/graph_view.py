@@ -8,6 +8,7 @@ import streamlit as st
 from pyvis.network import Network
 
 from components.graph_component import graph_component
+from components.manual_evidence import render_manual_literature_evidence
 from utils.exports import evidence_csv, evidence_markdown, graph_json
 from utils.graph import GraphEdge, GraphNode, GraphView, KnowledgeGraphService
 from utils.models import ClaimFilters, EdgeId, EvidenceState, FetchStatus
@@ -268,6 +269,8 @@ def render_knowledge_graph(service: KnowledgeGraphService) -> None:
     except (OSError, ValueError) as error:
         st.error(f"Could not load the knowledge graph: {error}")
         return
+
+    render_manual_literature_evidence(service)
 
     if not data.nodes or not data.edges:
         st.info(

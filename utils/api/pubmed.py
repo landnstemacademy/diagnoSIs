@@ -7,8 +7,7 @@ import re
 import xml.etree.ElementTree as ET
 from typing import Any
 
-import requests
-
+from utils.api._http import literature_session
 from utils.text import plain_text
 
 logger = logging.getLogger(__name__)
@@ -23,10 +22,7 @@ class PubMedClient:
 
     def __init__(self, timeout: int = DEFAULT_TIMEOUT) -> None:
         self.timeout = timeout
-        self._session = requests.Session()
-        self._session.headers.update(
-            {"User-Agent": "RegionalDiagnosisResearchDashboard/1.0"}
-        )
+        self._session = literature_session("RegionalDiagnosisResearchDashboard/1.0")
 
     def search(self, query: str, page_size: int = 10) -> list[dict[str, Any]]:
         """Search PubMed and return normalized paper metadata and abstracts."""
@@ -52,8 +48,17 @@ class PubMedClient:
         except (ValueError, KeyError, TypeError) as exc:
             raise ValueError("PubMed returned an invalid search response.") from exc
 
-        if not isinstance(ids, list) or not ids:
+        if not isinstance(ids, list):
+            raise TypeError("PubMed returned an invalid article identifier list.")
+        if not ids:
             return []
+        if not all(
+            isinstance(item, (str, int))
+            and not isinstance(item, bool)
+            and str(item).isdigit()
+            for item in ids
+        ):
+            raise ValueError("PubMed returned invalid article identifiers.")
 
         fetch_response = self._session.get(
             f"{self.BASE_URL}/efetch.fcgi",
@@ -71,11 +76,14 @@ class PubMedClient:
         except ET.ParseError as exc:
             raise ValueError("PubMed returned malformed article XML.") from exc
 
-        return [
+        papers = [
             paper
             for article in root.findall(".//PubmedArticle")
             if (paper := _parse_article(article)) is not None
         ]
+        if not papers:
+            raise ValueError("PubMed returned no valid article records.")
+        return papers
 
 
 def _element_text(element: ET.Element | None) -> str:

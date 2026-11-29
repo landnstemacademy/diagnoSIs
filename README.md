@@ -21,6 +21,28 @@ runs the skin-photo model when available and retrieves related knowledge-graph,
 Europe PMC, EPA TRI, and NWS records. The integrated case-evidence review appears
 above the map; the evidence network remains available for source inspection.
 
+When the image model is unavailable, **Manual condition (test only)** lets you
+choose a supported class and exercise its related evidence and map flow without a
+photo. This simulates a selected condition; it does not run or evaluate the image
+model and is not a prediction.
+
+For a confident or manually selected class, attributed Wikimedia Commons
+reference images may appear as distinct nodes in the knowledge graph; attribution
+and license details are available on hover. Only the canonical condition label is
+sent to Commons; case notes, symptoms, region, and photo bytes are not sent.
+Commons is not one of the model's fine-tuning datasets, but overlap with its
+ImageNet pretraining data cannot be ruled out.
+
+Regional graph nodes show EPA TRI facilities and NWS forecast context. Curated
+region-to-climate links are shown when the knowledge graph has them; NWS
+temperature/humidity forecasts can also connect to heat or humidity factors when
+broad thresholds are met. When at least two climate features match a broader
+climate concept, a dashed heuristic link can suggest similarity; it is not a
+measured climate classification or disease association. These links do not
+establish personal exposure, health risk, or causation. EPA TRI facilities are
+linked only to their region because facility reporting does not establish ambient
+concentrations or exposure.
+
 The photo model is limited to its supported skin-infection classes. It always
 includes an *uncertain / not a supported condition* option, strips photo metadata
 before analysis, and reports model scores as suggestions rather than probabilities
@@ -33,6 +55,13 @@ findings are not sent to those APIs. Do not enter identifying information. Regio
 records do not establish personal exposure, and the entered onset date does not
 filter the current sources. EPA TRI reports are facility data, not ambient
 concentrations; an ambient-air monitor/AQS feed is not configured.
+
+The bundled skin-condition evidence now connects classifier-supported conditions
+to cited causes, transmission routes, risk contexts, and visible findings. These
+links remain proposed or limited until reviewed. For example, a weather or animal
+host association is context—not proof that it caused a particular case. Herpes
+simplex is represented separately from shingles (herpes zoster), and the combined
+photo classes retrieve each represented condition rather than forcing one choice.
 
 To retrain the model:
 
@@ -52,12 +81,32 @@ uv run python generate_graph.py --local
 ```
 
 This preserves the existing evidence network and adds measures reported in at
-least 40 regions, linked to each reported state or territory. Surveillance links
+least 40 regions, linked to each reported state or territory. It also includes
+CDC NNDSS Varicella disease when at least 30 numeric records cover at least 30
+jurisdictions, and links that measure to the Chickenpox condition. Surveillance links
 describe reporting coverage, not causation or prevalence. The map defaults to
-**All Mapped Regions** and shows region-linked concepts and graph connections as
-schematic offsets around the corresponding state centroid; these are regional
-associations, not precise entity locations. Other non-spatial concepts remain in
-the adjacent evidence inset.
+**All Mapped Regions** and shows one aggregate bubble per mapped state or
+territory, with evidence connection lines visible by default. Bubble size
+reflects distinct graph-linked concepts, not disease counts or prevalence.
+Optional concept markers and connection endpoints use schematic offsets around
+region centroids; they do not represent precise entity locations. Condition-focused
+map views show state links only when the graph contains them; otherwise the full
+regional overview remains visible and the condition evidence stays in the graph
+inset. Other non-spatial concepts remain in the adjacent evidence inset.
+Searching for or clicking an evidence node in the side graph filters the map to
+its direct evidence and linked regions, then fits the viewport to those regions.
+Use **Clear focus** to return to the full map.
+The combined cellulitis/impetigo photo class focuses both graph conditions.
+Chickenpox can show the bundled CDC NNDSS varicella snapshot: provisional
+cumulative year-to-date reported case counts for jurisdictions with numeric
+values, with reporting period and source on map connections and in the case
+evidence view. These are not population-adjusted rates or individual risk.
+Flagged or missing jurisdictions are omitted, not zero. Other photo classes have
+no condition-specific regional
+measure in the bundled data, so their maps remain regional context rather than
+implying disease incidence. This is a snapshot, not a live feed; rerunning
+`uv run python generate_graph.py --local` refreshes graph links only from the
+bundled dataset.
 The Tennessee EPA TRI layer is identified as the pilot when no state is selected;
 choosing a state queries that state. The optional NWS overlay fetches one forecast
 location per mapped region (or the selected region) and caches results for 15 minutes.
@@ -107,23 +156,24 @@ Use `--max-results 20` to change the per-source result cap, `--output` to write
 to another graph file, or `--dry-run` to analyze without saving changes. Only
 paper metadata and abstracts are retrieved; the script does not fetch full text.
 
-## Scientific literature graph updates
+### Manual literature lookup and claims
 
-Use the literature augmentation CLI to search PubMed and Europe PMC, extract
-candidate relationships from paper abstracts with Gemini, and add them to the
-knowledge graph for review. Set `GEMINI_API_KEY` in the environment or `.env`.
-Each source is limited to 10 papers per run by default; results are deduplicated
-by PMID and DOI. Extracted relationships are always marked `proposed` and
-include their paper citation.
+In **Evidence network**, expand **Manually fetch and add literature evidence**.
+Choose PubMed or Europe PMC, enter a query, and explicitly submit **Fetch
+publications**. Search results are leads for researcher review, not verified
+evidence. To add a claim, select a result and author the relationship and
+source-grounded summary yourself; a DOI, PMID, or PMCID is required. API failures
+are shown as errors rather than being presented as empty searches, and transient
+rate-limit/server failures receive bounded retries.
 
-```shell
-uv run python augment_graph_from_papers.py \
-  --query '"flooding" AND "bacterial infection"'
-```
-
-Use `--max-results 20` to change the per-source result cap, `--output` to write
-to another graph file, or `--dry-run` to analyze without saving changes. Only
-paper metadata and abstracts are retrieved; the script does not fetch full text.
+Manually entered claims remain `proposed` and unreviewed in the current app
+session. Export the graph JSON from the Evidence network popover to preserve a
+working copy; additions do not silently modify the bundled graph. Before
+promoting a claim, inspect its cited source and limitations. The bundled
+skin-related claims also distinguish contextual associations (such as climate
+or animal hosts) from evidence of an individual's exposure or the cause of an
+individual case. Regional weather, geography, or nearby animals alone do not
+establish case-level causation.
 
 ## GitHub Pages demo
 

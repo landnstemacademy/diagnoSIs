@@ -1,5 +1,6 @@
 """Compact live public API query panel."""
 
+import requests
 import streamlit as st
 
 from utils.api.cdc import CDCSocrataClient
@@ -65,25 +66,29 @@ def render_api_explorer() -> None:
         )
         if st.button("Search Europe PMC", key="btn_pmc"):
             with st.spinner("Searching Europe PMC..."):
-                papers = EuropePMCClient().search_condition_exposure(
-                    condition, exposure, page_size=5
-                )
-            st.success(f"Found {len(papers)} peer-reviewed papers.")
-            for paper in papers:
-                st.markdown(f"**{paper.get('title')}**")
-                st.caption(
-                    f"Authors: {paper.get('authorString', '')} | "
-                    f"Year: {paper.get('pubYear', '')} | "
-                    f"Journal: {paper.get('journalTitle', '')}"
-                )
-                if paper.get("pmid"):
-                    st.markdown(
-                        f"[PubMed Link (PMID: {paper.get('pmid')})]"
-                        f"(https://pubmed.ncbi.nlm.nih.gov/{paper.get('pmid')})"
+                try:
+                    papers = EuropePMCClient().search_condition_exposure(
+                        condition, exposure, page_size=5
                     )
-                if paper.get("abstractText"):
-                    st.text(paper.get("abstractText")[:350] + "...")
-                st.divider()
+                except (OSError, TypeError, ValueError, requests.RequestException) as error:
+                    st.error(f"Europe PMC search failed: {error}")
+                else:
+                    st.success(f"Found {len(papers)} publication(s).")
+                    for paper in papers:
+                        st.markdown(f"**{paper.get('title')}**")
+                        st.caption(
+                            f"Authors: {paper.get('authorString', '')} | "
+                            f"Year: {paper.get('pubYear', '')} | "
+                            f"Journal: {paper.get('journalTitle', '')}"
+                        )
+                        if paper.get("pmid"):
+                            st.markdown(
+                                f"[PubMed Link (PMID: {paper.get('pmid')})]"
+                                f"(https://pubmed.ncbi.nlm.nih.gov/{paper.get('pmid')})"
+                            )
+                        if paper.get("abstractText"):
+                            st.text(paper.get("abstractText", "")[:350] + "...")
+                        st.divider()
 
     else:
         st.caption("Retrieve forecast observations near a state's centroid.")

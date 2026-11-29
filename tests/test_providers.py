@@ -2,6 +2,9 @@
 
 from unittest.mock import MagicMock
 
+import pytest
+import requests
+
 from utils.entities import (
     FetchContext,
     PollutantEntity,
@@ -86,6 +89,20 @@ def test_live_literature_provider_caching() -> None:
     res2 = provider.fetch_for_entity("Dermatitis")
     assert res2 == res1
     assert mock_pmc.search.call_count == 1
+
+
+def test_live_literature_provider_does_not_cache_api_failures_as_empty() -> None:
+    mock_pmc = MagicMock()
+    mock_pmc.search.side_effect = requests.Timeout("timed out")
+    provider = LiveLiteratureDataProvider(client=mock_pmc)
+
+    with pytest.raises(requests.Timeout, match="timed out"):
+        provider.fetch_for_entity("Impetigo")
+
+    mock_pmc.search.side_effect = None
+    mock_pmc.search.return_value = [{"title": "Guideline", "pmid": "123"}]
+    assert provider.fetch_for_entity("Impetigo")[0]["title"] == "Guideline"
+    assert mock_pmc.search.call_count == 2
 
 
 def test_pollutant_entity_fetch_with_provider() -> None:
