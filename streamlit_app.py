@@ -14,7 +14,7 @@ from utils.case_pipeline import CaseAnalysisService
 from utils.graph import KnowledgeGraphService
 
 st.set_page_config(
-    page_title="Regional Case Evidence Dashboard",
+    page_title="DAIGNOSIS",
     page_icon=":material/biotech:",
     layout="wide",
     initial_sidebar_state="collapsed",
@@ -44,11 +44,14 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
-st.title("Regional Case Evidence")
+st.markdown(
+    '<h1>D<span style="color: #4ade80;">AI</span>GNOSIS</h1>',
+    unsafe_allow_html=True,
+)
 st.caption(
     "A case-centered research workflow connecting optional context, broad regional "
-    "records, skin-photo suggestions, and published evidence. It does not diagnose; "
-    "case-level decision support requires clinician review."
+    "records, skin-photo suggestions, and published evidence. It does not diagnose. "
+    "Case-level decision support requires clinician review."
 )
 service = KnowledgeGraphService()
 case_pipeline = CaseAnalysisService(service)
