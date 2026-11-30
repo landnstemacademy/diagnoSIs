@@ -38,14 +38,34 @@ MIN_MARGIN = 0.20
 UNCERTAIN_LABEL = "Uncertain / not a supported condition"
 
 CONDITION_NAMES: dict[str, str] = {
+    # Bacterial
     "cellulitis_impetigo": "Cellulitis / impetigo (bacterial)",
-    "chickenpox": "Chickenpox (viral)",
-    "cutaneous_larva_migrans": "Cutaneous larva migrans (parasitic)",
-    "herpes_hpv": "Herpes / HPV (viral)",
-    "nail_fungus": "Nail fungus (fungal)",
-    "shingles": "Shingles (viral)",
+    "folliculitis": "Folliculitis (bacterial or fungal)",
+    "paronychia": "Paronychia (nail-fold infection)",
+    # Fungal
     "tinea_ringworm": "Tinea / ringworm (fungal)",
+    "nail_fungus": "Nail fungus (fungal)",
+    # Viral
+    "chickenpox": "Chickenpox (viral)",
+    "shingles": "Shingles (viral)",
+    "herpes_hpv": "Herpes / HPV (viral)",
     "warts_molluscum": "Warts / molluscum (viral)",
+    "mpox": "Mpox (viral)",
+    "measles": "Measles (viral)",
+    "cowpox": "Cowpox (viral)",
+    "hand_foot_mouth": "Hand, foot and mouth disease (viral)",
+    # Parasites, infestations and tick-borne
+    "scabies": "Scabies (mites)",
+    "lice": "Lice (eyelid / pediculosis)",
+    "tungiasis": "Tungiasis (sand flea)",
+    "myiasis": "Myiasis (fly larvae)",
+    "larva_migrans_nematode": "Larva migrans / nematode (worm)",
+    "lyme_disease": "Lyme disease (tick-borne)",
+    "tick_bite": "Tick bite",
+    # Older models
+    "cutaneous_larva_migrans": "Cutaneous larva migrans (parasitic)",
+    # Reference class
+    "healthy_skin": "Healthy skin (no infection seen)",
 }
 
 CONDITION_GRAPH_TERMS: dict[str, tuple[str, ...]] = {
@@ -115,6 +135,14 @@ def model_version() -> str:
         return f"{MODEL_PATH.stem} (test top-1 {metrics['test_top1']:.1%})"
     except (OSError, KeyError, ValueError):
         return MODEL_PATH.stem
+
+
+def model_class_count() -> int:
+    """How many conditions the installed model knows (from its metrics file)."""
+    try:
+        return len(json.loads(METRICS_PATH.read_text())["classes"])
+    except (OSError, KeyError, ValueError):
+        return len(CONDITION_NAMES)
 
 
 @lru_cache(maxsize=1)

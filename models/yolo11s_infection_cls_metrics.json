@@ -4,20 +4,133 @@
   "classes": {
     "0": "cellulitis_impetigo",
     "1": "chickenpox",
-    "2": "cutaneous_larva_migrans",
-    "3": "herpes_hpv",
-    "4": "nail_fungus",
-    "5": "shingles",
-    "6": "tinea_ringworm",
-    "7": "warts_molluscum"
+    "2": "cowpox",
+    "3": "folliculitis",
+    "4": "hand_foot_mouth",
+    "5": "healthy_skin",
+    "6": "herpes_hpv",
+    "7": "larva_migrans_nematode",
+    "8": "lice",
+    "9": "lyme_disease",
+    "10": "measles",
+    "11": "mpox",
+    "12": "myiasis",
+    "13": "nail_fungus",
+    "14": "paronychia",
+    "15": "scabies",
+    "16": "shingles",
+    "17": "tick_bite",
+    "18": "tinea_ringworm",
+    "19": "tungiasis",
+    "20": "warts_molluscum"
   },
-  "test_top1": 0.8176,
-  "test_top5": 0.9966,
+  "test_top1": 0.8058,
+  "test_top5": 0.9786,
   "train_args": {
     "epochs": 40,
     "imgsz": 224,
     "batch": 64,
     "patience": 10,
     "device": "mps"
+  },
+  "per_class_test_accuracy": {
+    "cellulitis_impetigo": {
+      "accuracy": 0.789,
+      "test_images": 76
+    },
+    "chickenpox": {
+      "accuracy": 0.708,
+      "test_images": 24
+    },
+    "cowpox": {
+      "accuracy": 0.7,
+      "test_images": 10
+    },
+    "folliculitis": {
+      "accuracy": 0.896,
+      "test_images": 48
+    },
+    "hand_foot_mouth": {
+      "accuracy": 0.75,
+      "test_images": 24
+    },
+    "healthy_skin": {
+      "accuracy": 0.824,
+      "test_images": 17
+    },
+    "herpes_hpv": {
+      "accuracy": 0.717,
+      "test_images": 60
+    },
+    "larva_migrans_nematode": {
+      "accuracy": 0.941,
+      "test_images": 51
+    },
+    "lice": {
+      "accuracy": 0.739,
+      "test_images": 23
+    },
+    "lyme_disease": {
+      "accuracy": 0.789,
+      "test_images": 19
+    },
+    "measles": {
+      "accuracy": 0.556,
+      "test_images": 9
+    },
+    "mpox": {
+      "accuracy": 0.75,
+      "test_images": 44
+    },
+    "myiasis": {
+      "accuracy": 0.6,
+      "test_images": 10
+    },
+    "nail_fungus": {
+      "accuracy": 0.889,
+      "test_images": 90
+    },
+    "paronychia": {
+      "accuracy": 0.875,
+      "test_images": 8
+    },
+    "scabies": {
+      "accuracy": 0.824,
+      "test_images": 51
+    },
+    "shingles": {
+      "accuracy": 0.933,
+      "test_images": 15
+    },
+    "tick_bite": {
+      "accuracy": 0.545,
+      "test_images": 11
+    },
+    "tinea_ringworm": {
+      "accuracy": 0.844,
+      "test_images": 90
+    },
+    "tungiasis": {
+      "accuracy": 1.0,
+      "test_images": 23
+    },
+    "warts_molluscum": {
+      "accuracy": 0.722,
+      "test_images": 90
+    }
+  },
+  "fitzpatrick_skin_type_accuracy": {
+    "dark (V-VI)": {
+      "accuracy": 0.792,
+      "test_images": 24
+    },
+    "light (I-II)": {
+      "accuracy": 0.814,
+      "test_images": 97
+    },
+    "medium (III-IV)": {
+      "accuracy": 0.888,
+      "test_images": 89
+    }
   }
 }
