@@ -14,7 +14,7 @@ from utils.case_pipeline import CaseAnalysisService
 from utils.graph import KnowledgeGraphService
 
 st.set_page_config(
-    page_title="DAIGNOSIS",
+    page_title="dAIgnosis",
     page_icon=":material/biotech:",
     layout="wide",
     initial_sidebar_state="collapsed",
@@ -39,13 +39,42 @@ st.markdown(
         border-radius: 10px;
         padding: 0.55rem 0.75rem;
     }
+    .brand-title {
+        color: var(--text-color);
+        font-size: 3.5rem;
+        padding-bottom: 0.4em;
+    }
+    .brand-ai {
+        display: inline-block;
+        position: relative;
+        color: #16ae4b;
+        font-size: 0.9em;
+        line-height: 1;
+        margin: 0 0.15em;
+        vertical-align: middle;
+    }
+    .brand-ai-a {
+        display: inline-block;
+        transform: rotate(90deg);
+        transform-origin: center;
+    }
+    .brand-ai-i {
+        position: absolute;
+        top: calc(100% - 0.5em);
+        left: 50%;
+        line-height: 1;
+        transform: translateX(-50%) rotate(90deg);
+    }
     </style>
     """,
     unsafe_allow_html=True,
 )
 
 st.markdown(
-    '<h1>D<span style="color: #4ade80;">AI</span>GNOSIS</h1>',
+    '<h1 class="brand-title" aria-label="dAIgnosis">'
+    'd<span class="brand-ai"><span class="brand-ai-a">A</span>'
+    '<span class="brand-ai-i">I</span></span>'
+    "gnosis</h1>",
     unsafe_allow_html=True,
 )
 st.caption(
