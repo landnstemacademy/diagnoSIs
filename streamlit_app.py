@@ -98,7 +98,7 @@ if "language_mode" not in st.session_state:
 with mode_column, st.container(key="mode_selector"):
     eli_column, liam_column = st.columns(2, gap="small")
     if eli_column.button(
-        "Eli Mode",
+        "Doctor Mode",
         type="primary" if st.session_state.language_mode == "Eli" else "secondary",
         width="stretch",
         key="eli_mode_toggle",
@@ -106,7 +106,7 @@ with mode_column, st.container(key="mode_selector"):
         st.session_state.language_mode = "Eli"
         st.session_state.pop("language_mode_error", None)
     if liam_column.button(
-        "Liam Mode",
+        "Simple Mode",
         type="primary" if st.session_state.language_mode == "Liam" else "secondary",
         width="stretch",
         key="liam_mode_toggle",
