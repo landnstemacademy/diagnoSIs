@@ -11,6 +11,7 @@ from components.graph_component import graph_component
 from components.manual_evidence import render_manual_literature_evidence
 from utils.exports import evidence_csv, evidence_markdown, graph_json
 from utils.graph import GraphEdge, GraphNode, GraphView, KnowledgeGraphService
+from utils.language import simplify_display_text
 from utils.models import ClaimFilters, EdgeId, EvidenceState, FetchStatus
 from utils.text import plain_text
 
@@ -115,8 +116,8 @@ def _build_network(view: GraphView) -> str:
     for node in view.nodes:
         net.add_node(
             node.id,
-            label=node.label,
-            title=_node_tooltip(node),
+            label=plain_text(simplify_display_text(node.label)),
+            title=plain_text(simplify_display_text(_node_tooltip(node))),
             color=node.color,
             shape=node.shape.value,
             size=node.size,
@@ -127,8 +128,12 @@ def _build_network(view: GraphView) -> str:
             edge.source.id,
             edge.target.id,
             id=edge.record.id,
-            label=edge.label,
-            title=(f"{_edge_label(edge)}. Click this connection to read its source."),
+            label=plain_text(simplify_display_text(edge.label)),
+            title=plain_text(
+                simplify_display_text(
+                    f"{_edge_label(edge)}. Click this connection to read its source."
+                )
+            ),
             color=edge.state.color,
             dashes=edge.state.is_dashed,
             width=2.5 if edge.state == EvidenceState.REVIEWED_SUPPORT else 1.5,

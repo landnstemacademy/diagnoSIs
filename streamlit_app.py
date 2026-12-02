@@ -12,6 +12,7 @@ from components.photo_panel import (
 )
 from utils.case_pipeline import CaseAnalysisService
 from utils.graph import KnowledgeGraphService
+from utils.language import install_streamlit_text_simplifier
 
 st.set_page_config(
     page_title="dAIgnosis",
@@ -100,20 +101,31 @@ with mode_column, st.container(key="mode_selector"):
         "Eli Mode",
         type="primary" if st.session_state.language_mode == "Eli" else "secondary",
         width="stretch",
+        key="eli_mode_toggle",
     ):
         st.session_state.language_mode = "Eli"
+        st.session_state.pop("language_mode_error", None)
     if liam_column.button(
         "Liam Mode",
         type="primary" if st.session_state.language_mode == "Liam" else "secondary",
         width="stretch",
+        key="liam_mode_toggle",
     ):
         st.session_state.language_mode = "Liam"
+        st.session_state.pop("language_mode_error", None)
+
+install_streamlit_text_simplifier()
 
 st.caption(
     "A case-centered research workflow connecting optional context, broad regional "
     "records, skin-photo suggestions, and published evidence. It does not diagnose. "
     "Case-level decision support requires clinician review."
 )
+if st.session_state.language_mode == "Liam":
+    st.caption(
+        "Liam Mode uses Gemini to simplify public evidence and built-in text. "
+        "Text matching user-entered values is left unchanged and is not sent."
+    )
 service = KnowledgeGraphService()
 case_pipeline = CaseAnalysisService(service)
 
