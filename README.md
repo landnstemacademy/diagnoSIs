@@ -13,6 +13,20 @@ in-workspace virtual environment and can overflow inotify queues. Refresh the
 browser after code changes. To opt into automatic reload in a smaller workspace,
 run `uv run streamlit run streamlit_app.py --server.fileWatcherType watchdog`.
 
+## Reading modes
+
+**Eli Mode** shows the app's original wording. **Liam Mode** uses the configured
+Gemini API to rewrite interface text, public-source results, and bundled graph
+evidence for about a sixth-grade reading level. Configure a Gemini API key in
+**AI Discovery** or set `GEMINI_API_KEY`; Liam Mode uses the selected Gemini
+model, or `gemini-3.1-flash-lite` by default. Display text matching values from
+user-input widgets is left unchanged and is not sent for rewriting. Public
+records and bundled JSON may be sent to Google for rewriting. Text is rewritten
+for display only; saved case data, source records, and exports are not changed.
+If the key is missing or Gemini cannot be reached, the app shows an error and
+keeps the original wording. The GitHub Pages demo does not include the Gemini
+API dependencies, so Liam Mode is available only in the local app.
+
 ## Case-centered workflow
 
 Use **Case intake** to enter optional symptoms, onset, exposure history, clinician

@@ -12,6 +12,7 @@ from components.photo_panel import (
 )
 from utils.case_pipeline import CaseAnalysisService
 from utils.graph import KnowledgeGraphService
+from utils.language import install_streamlit_text_simplifier
 
 st.set_page_config(
     page_title="dAIgnosis",
@@ -44,6 +45,14 @@ st.markdown(
         font-size: 3.5rem;
         padding-bottom: 0.4em;
     }
+    .st-key-mode_selector {
+        margin-top: 2rem;
+    }
+    .st-key-mode_selector [data-testid="stButton"] button {
+        min-height: 1.2rem;
+        padding: 0.2rem 0.8rem;
+        font-size: 0.8rem;
+    }
     .brand-ai {
         display: inline-block;
         position: relative;
@@ -70,18 +79,53 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
-st.markdown(
-    '<h1 class="brand-title" aria-label="dAIgnosis">'
-    'd<span class="brand-ai"><span class="brand-ai-a">A</span>'
-    '<span class="brand-ai-i">I</span></span>'
-    "gnosis</h1>",
-    unsafe_allow_html=True,
+title_column, mode_column, _ = st.columns(
+    [1.4, 1.9, 3],
+    vertical_alignment="top",
 )
+with title_column:
+    st.markdown(
+        '<h1 class="brand-title" aria-label="dAIgnosis">'
+        'd<span class="brand-ai"><span class="brand-ai-a">A</span>'
+        '<span class="brand-ai-i">I</span></span>'
+        "gnosis</h1>",
+        unsafe_allow_html=True,
+    )
+
+if "language_mode" not in st.session_state:
+    st.session_state.language_mode = "Eli"
+
+with mode_column, st.container(key="mode_selector"):
+    eli_column, liam_column = st.columns(2, gap="small")
+    if eli_column.button(
+        "Doctor Mode",
+        type="primary" if st.session_state.language_mode == "Eli" else "secondary",
+        width="stretch",
+        key="eli_mode_toggle",
+    ):
+        st.session_state.language_mode = "Eli"
+        st.session_state.pop("language_mode_error", None)
+    if liam_column.button(
+        "Simple Mode",
+        type="primary" if st.session_state.language_mode == "Liam" else "secondary",
+        width="stretch",
+        key="liam_mode_toggle",
+    ):
+        st.session_state.language_mode = "Liam"
+        st.session_state.pop("language_mode_error", None)
+
+install_streamlit_text_simplifier()
+
 st.caption(
     "A case-centered research workflow connecting optional context, broad regional "
     "records, skin-photo suggestions, and published evidence. It does not diagnose. "
     "Case-level decision support requires clinician review."
 )
+if st.session_state.language_mode == "Liam":
+    st.caption(
+        "Liam Mode uses Gemini to simplify public evidence and built-in text. "
+        "Text matching user-entered values is left unchanged and is not sent."
+    )
 service = KnowledgeGraphService()
 case_pipeline = CaseAnalysisService(service)
 
