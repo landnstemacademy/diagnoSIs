@@ -275,7 +275,8 @@ def test_context_only_analysis_without_photo_sets_graph_focus(monkeypatch) -> No
         str(Path(__file__).parents[1] / "streamlit_app.py"), default_timeout=30
     ).run()
     app.multiselect[0].set_value([symptom])
-    app.button[0].click().run()
+    analyze_button = next(button for button in app.button if button.label == "Analyze case")
+    analyze_button.click().run()
 
     assert not app.exception
     assert app.session_state["graph_search_input"] == symptom
@@ -326,7 +327,8 @@ def test_manual_condition_selection_runs_downstream_test_flow(monkeypatch) -> No
         if widget.label == "Manual condition (test only)"
     )
     selector.set_value(condition)
-    app.button[0].click().run()
+    analyze_button = next(button for button in app.button if button.label == "Analyze case")
+    analyze_button.click().run()
 
     assert not app.exception
     assert not app.file_uploader
