@@ -29,7 +29,7 @@ def test_generate_rewrite_uses_selected_gemini_model(monkeypatch: Any) -> None:
 
 def test_gemini_error_explains_key_configuration(monkeypatch: Any) -> None:
     error_display = MagicMock()
-    monkeypatch.setattr(language, "_liam_mode_selected", lambda: True)
+    monkeypatch.setattr(language, "_simple_mode_selected", lambda: True)
     monkeypatch.setattr(
         language,
         "simplify_text",
@@ -46,7 +46,7 @@ def test_gemini_error_explains_key_configuration(monkeypatch: Any) -> None:
 
 def test_text_with_user_entered_value_is_not_sent(monkeypatch: Any) -> None:
     simplify = MagicMock(return_value="Simplified")
-    monkeypatch.setattr(language, "_liam_mode_selected", lambda: True)
+    monkeypatch.setattr(language, "_simple_mode_selected", lambda: True)
     monkeypatch.setattr(language, "simplify_text", simplify)
     monkeypatch.setitem(
         language.st.session_state,
@@ -63,7 +63,7 @@ def test_short_user_selection_is_not_sent_as_part_of_public_text(
     monkeypatch: Any,
 ) -> None:
     simplify = MagicMock(return_value="Simplified")
-    monkeypatch.setattr(language, "_liam_mode_selected", lambda: True)
+    monkeypatch.setattr(language, "_simple_mode_selected", lambda: True)
     monkeypatch.setattr(language, "simplify_text", simplify)
     monkeypatch.setitem(language.st.session_state, language._PRIVATE_INPUTS_KEY, ["TN"])
 
@@ -85,21 +85,21 @@ def test_user_text_widget_value_is_recorded_as_private(monkeypatch: Any) -> None
     ]
 
 
-def test_text_renderer_changes_text_only_in_liam_mode(monkeypatch: Any) -> None:
-    monkeypatch.setattr(language, "_liam_mode_selected", lambda: False)
+def test_text_renderer_changes_text_only_in_simple_mode(monkeypatch: Any) -> None:
+    monkeypatch.setattr(language, "_simple_mode_selected", lambda: False)
     monkeypatch.setattr(language, "_simplify_if_selected", lambda text: f"Simple: {text}")
     wrapped = language._wrap_streamlit_function("caption", lambda text: text)
 
     assert wrapped("Complex text") == "Complex text"
 
-    monkeypatch.setattr(language, "_liam_mode_selected", lambda: True)
+    monkeypatch.setattr(language, "_simple_mode_selected", lambda: True)
     assert wrapped("Complex text") == "Simple: Complex text"
 
 
 def test_option_labels_are_rewritten_without_changing_option_values(
     monkeypatch: Any,
 ) -> None:
-    monkeypatch.setattr(language, "_liam_mode_selected", lambda: True)
+    monkeypatch.setattr(language, "_simple_mode_selected", lambda: True)
     monkeypatch.setattr(language, "_simplify_if_selected", lambda text: f"Simple: {text}")
 
     def selectbox(label: str, options: list[str], **kwargs: Any) -> tuple[str, str, str]:
@@ -119,7 +119,7 @@ def test_option_labels_are_rewritten_without_changing_option_values(
 
 
 def test_trusted_title_and_styles_are_not_rewritten(monkeypatch: Any) -> None:
-    monkeypatch.setattr(language, "_liam_mode_selected", lambda: True)
+    monkeypatch.setattr(language, "_simple_mode_selected", lambda: True)
     simplify = MagicMock(side_effect=lambda text: f"Simple: {text}")
     monkeypatch.setattr(language, "_simplify_if_selected", simplify)
     wrapped = language._wrap_streamlit_function(
@@ -135,7 +135,7 @@ def test_trusted_title_and_styles_are_not_rewritten(monkeypatch: Any) -> None:
     simplify.assert_not_called()
 
 
-def test_app_simplifies_displayed_text_in_liam_mode(monkeypatch: Any) -> None:
+def test_app_simplifies_displayed_text_in_simple_mode(monkeypatch: Any) -> None:
     monkeypatch.setattr(
         language,
         "simplify_text",
@@ -143,9 +143,33 @@ def test_app_simplifies_displayed_text_in_liam_mode(monkeypatch: Any) -> None:
     )
     app_path = Path(__file__).parents[1] / "streamlit_app.py"
     app = AppTest.from_file(str(app_path), default_timeout=30).run()
-    app.session_state["language_mode"] = "Liam"
+    assert any("white-space: nowrap;" in element.value for element in app.markdown)
+    expert_font_style = next(
+        element.value
+        for element in app.markdown
+        if "font-family:" in element.value
+    )
+    assert '"Times New Roman", Times, serif' in expert_font_style
+    expert_button = next(button for button in app.button if button.label == "Expert Mode")
+    simple_button = next(button for button in app.button if button.label == "Simple Mode")
+    assert expert_button.proto.type == "primary"
+    assert simple_button.proto.type == "secondary"
+
+    app.session_state["language_mode"] = "simple"
 
     app.run()
 
     assert not app.exception
     assert app.caption[0].value.startswith("Simple:")
+    simple_font_style = next(
+        element.value
+        for element in app.markdown
+        if "font-family:" in element.value
+    )
+    assert "fonts.googleapis.com/css2?family=Permanent+Marker" in simple_font_style
+    assert '"Permanent Marker", cursive' in simple_font_style
+    assert ':not([data-testid="stIconMaterial"])' in simple_font_style
+    expert_button = next(button for button in app.button if button.label == "Expert Mode")
+    simple_button = next(button for button in app.button if button.label == "Simple Mode")
+    assert expert_button.proto.type == "secondary"
+    assert simple_button.proto.type == "primary"

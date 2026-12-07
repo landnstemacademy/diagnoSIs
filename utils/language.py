@@ -1,4 +1,4 @@
-"""Gemini-backed plain-language rendering for the Liam reading mode."""
+"""Gemini-backed plain-language rendering for Simple Mode."""
 
 from __future__ import annotations
 
@@ -32,7 +32,7 @@ _MODEL_ERRORS: tuple[type[Exception], ...] = (
 _MODE_KEY = "language_mode"
 _ERROR_KEY = "language_mode_error"
 _PRIVATE_INPUTS_KEY = "__language_private_input_values"
-_MODE_BUTTON_KEYS = {"eli_mode_toggle", "liam_mode_toggle"}
+_MODE_BUTTON_KEYS = {"expert_mode_toggle", "simple_mode_toggle"}
 _ORIGINALS: dict[str, Any] = {}
 
 _BODY_METHODS = {
@@ -116,8 +116,8 @@ def simplify_text(text: str, model: str) -> str:
     return _generate_rewrite(text, model)
 
 
-def _liam_mode_selected() -> bool:
-    return st.session_state.get(_MODE_KEY) == "Liam"
+def _simple_mode_selected() -> bool:
+    return st.session_state.get(_MODE_KEY) == "simple"
 
 
 def _remember_private_input(value: Any) -> None:
@@ -192,7 +192,7 @@ def _selected_gemini_model() -> str:
 
 def _simplify_if_selected(text: str) -> str:
     if (
-        not _liam_mode_selected()
+        not _simple_mode_selected()
         or st.session_state.get(_ERROR_KEY)
         or _contains_private_input(text)
     ):
@@ -204,7 +204,7 @@ def _simplify_if_selected(text: str) -> str:
         st.session_state[_ERROR_KEY] = str(error)
         original_error = _ORIGINALS.get("error", st.error)
         original_error(
-            "Liam Mode could not query Gemini. Configure and verify a Gemini API "
+            "Simple Mode could not query Gemini. Configure and verify a Gemini API "
             "key in AI Discovery. "
             f"Original wording is shown. Error: {error}"
         )
@@ -212,7 +212,7 @@ def _simplify_if_selected(text: str) -> str:
 
 
 def simplify_display_text(text: str) -> str:
-    """Return display text rewritten for Liam Mode when that mode is active."""
+    """Return display text rewritten for Simple Mode when it is active."""
     return _simplify_if_selected(text)
 
 
@@ -265,7 +265,7 @@ def _wrap_streamlit_function(name: str, original: Any) -> Any:
             if name == "button" and kwargs.get("key") in _MODE_BUTTON_KEYS:
                 return original(*args, **kwargs)
             _ensure_stable_widget_key(name, kwargs)
-            if _liam_mode_selected():
+            if _simple_mode_selected():
                 args = list(args)
                 if args and isinstance(args[0], str):
                     args[0] = _simplify_if_selected(args[0])
@@ -287,7 +287,7 @@ def _wrap_streamlit_function(name: str, original: Any) -> Any:
                 _remember_private_input(result)
             return result
 
-        if not _liam_mode_selected():
+        if not _simple_mode_selected():
             return original(*args, **kwargs)
 
         args = list(args)
@@ -344,7 +344,7 @@ def _wrap_streamlit_function(name: str, original: Any) -> Any:
 
 
 def install_streamlit_text_simplifier() -> None:
-    """Wrap Streamlit text renderers so Liam Mode rewrites display-only strings."""
+    """Wrap Streamlit text renderers so Simple Mode rewrites display-only strings."""
     method_names = (
         _BODY_METHODS
         | _WIDGET_METHODS

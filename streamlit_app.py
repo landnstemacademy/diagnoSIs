@@ -44,6 +44,7 @@ st.markdown(
         color: var(--text-color);
         font-size: 3.5rem;
         padding-bottom: 0.4em;
+        white-space: nowrap;
     }
     .st-key-mode_selector {
         margin-top: 2rem;
@@ -52,6 +53,15 @@ st.markdown(
         min-height: 1.2rem;
         padding: 0.2rem 0.8rem;
         font-size: 0.8rem;
+    }
+    .st-key-mode_selector [data-testid="stBaseButton-primary"] {
+        background-color: #0b7132 !important;
+        border-color: #0b7132 !important;
+        color: #ffffff !important;
+    }
+    .st-key-mode_selector [data-testid="stBaseButton-primary"]:hover {
+        background-color: #075f29 !important;
+        border-color: #075f29 !important;
     }
     .brand-ai {
         display: inline-block;
@@ -80,7 +90,7 @@ st.markdown(
 )
 
 title_column, mode_column, _ = st.columns(
-    [1.4, 1.9, 3],
+    [2.2, 2.0, 2.8],
     vertical_alignment="top",
 )
 with title_column:
@@ -93,26 +103,52 @@ with title_column:
     )
 
 if "language_mode" not in st.session_state:
-    st.session_state.language_mode = "Eli"
+    st.session_state.language_mode = "expert"
 
 with mode_column, st.container(key="mode_selector"):
-    eli_column, liam_column = st.columns(2, gap="small")
-    if eli_column.button(
-        "Doctor Mode",
-        type="primary" if st.session_state.language_mode == "Eli" else "secondary",
+    expert_column, simple_column = st.columns(2, gap="small")
+    if expert_column.button(
+        "Expert Mode",
+        type="primary"
+        if st.session_state.language_mode == "expert"
+        else "secondary",
         width="stretch",
-        key="eli_mode_toggle",
+        key="expert_mode_toggle",
     ):
-        st.session_state.language_mode = "Eli"
+        st.session_state.language_mode = "expert"
         st.session_state.pop("language_mode_error", None)
-    if liam_column.button(
+    if simple_column.button(
         "Simple Mode",
-        type="primary" if st.session_state.language_mode == "Liam" else "secondary",
+        type="primary"
+        if st.session_state.language_mode == "simple"
+        else "secondary",
         width="stretch",
-        key="liam_mode_toggle",
+        key="simple_mode_toggle",
     ):
-        st.session_state.language_mode = "Liam"
+        st.session_state.language_mode = "simple"
         st.session_state.pop("language_mode_error", None)
+
+font_import = (
+    '@import url("https://fonts.googleapis.com/css2?family=Permanent+Marker&display=swap");'
+    if st.session_state.language_mode == "simple"
+    else ""
+)
+font_family = (
+    '"Permanent Marker", cursive'
+    if st.session_state.language_mode == "simple"
+    else '"Times New Roman", Times, serif'
+)
+st.markdown(
+    f"""
+    <style>
+    {font_import}
+    [data-testid="stAppViewContainer"] *:not([data-testid="stIconMaterial"]):not([class*="material-icons"]):not([class*="material-symbols"]) {{
+        font-family: {font_family} !important;
+    }}
+    </style>
+    """,
+    unsafe_allow_html=True,
+)
 
 install_streamlit_text_simplifier()
 
@@ -121,9 +157,9 @@ st.caption(
     "records, skin-photo suggestions, and published evidence. It does not diagnose. "
     "Case-level decision support requires clinician review."
 )
-if st.session_state.language_mode == "Liam":
+if st.session_state.language_mode == "simple":
     st.caption(
-        "Liam Mode uses Gemini to simplify public evidence and built-in text. "
+        "Simple Mode uses Gemini to simplify public evidence and built-in text. "
         "Text matching user-entered values is left unchanged and is not sent."
     )
 service = KnowledgeGraphService()
