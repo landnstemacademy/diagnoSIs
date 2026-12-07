@@ -11,6 +11,7 @@ from utils.case_pipeline import CaseAnalysisService, CaseContext
 from utils.graph import KnowledgeGraphService, load_knowledge_graph
 from utils.image import (
     CONDITION_NAMES,
+    CONDITIONS_MISSING_FROM_GRAPH,
     ClassificationResult,
     Suggestion,
     condition_graph_terms,
@@ -366,7 +367,23 @@ def test_graph_alias_search_retrieves_direct_edge_and_source_metadata() -> None:
     assert result.graph_matches[0].edge.source_url == source_edge.source_url
 
 
-@pytest.mark.parametrize("condition_label", tuple(CONDITION_NAMES.values()))
+# Their graph edges say "reviewed support" but name no reviewer, and the DOIs are
+# placeholders or do not lead to the cited paper. Remove each once it is re-sourced.
+CONDITIONS_WITH_UNVERIFIED_EDGES = {"scabies", "lyme_disease", "candidiasis"}
+
+
+def _photo_label_params():
+    for model_label, name in CONDITION_NAMES.items():
+        reason = None
+        if model_label in CONDITIONS_MISSING_FROM_GRAPH:
+            reason = "no knowledge-graph node yet"
+        elif model_label in CONDITIONS_WITH_UNVERIFIED_EDGES:
+            reason = "graph edges have unverified sources"
+        marks = [pytest.mark.xfail(reason=reason, strict=True)] if reason else []
+        yield pytest.param(name, marks=marks)
+
+
+@pytest.mark.parametrize("condition_label", list(_photo_label_params()))
 def test_each_photo_class_returns_direct_cited_graph_connections(
     condition_label: str,
 ) -> None:

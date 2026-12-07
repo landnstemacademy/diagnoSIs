@@ -27,7 +27,7 @@ logger = logging.getLogger(__name__)
 MODELS_DIR = Path(__file__).resolve().parents[1] / "models"
 MODEL_PATH = MODELS_DIR / "yolo11s_infection_cls.pt"
 METRICS_PATH = MODELS_DIR / "yolo11s_infection_cls_metrics.json"
-IMAGE_SIZE = 224
+DEFAULT_IMAGE_SIZE = 224
 TOP_K = 3
 
 # Below this top-1 confidence, or with a smaller gap to the runner-up, the
@@ -38,46 +38,90 @@ MIN_MARGIN = 0.20
 UNCERTAIN_LABEL = "Uncertain / not a supported condition"
 
 CONDITION_NAMES: dict[str, str] = {
+    # Viral
+    "chickenpox": "Chickenpox (viral)",
+    "shingles": "Shingles (viral)",
+    "herpes_simplex": "Herpes simplex (viral)",
+    "warts": "Warts / HPV (viral)",
+    "molluscum": "Molluscum contagiosum (viral)",
+    "mpox": "Mpox (viral)",
+    "measles": "Measles (viral)",
+    "cowpox": "Cowpox (viral)",
+    "hand_foot_mouth": "Hand, foot and mouth disease (viral)",
+    "viral_exanthem": "Viral rash, other (viral)",
+    # Parasites, infestations and bites
+    "scabies": "Scabies (mites)",
+    "lice": "Lice (infestation)",
+    "tungiasis": "Tungiasis (sand flea)",
+    "myiasis": "Myiasis (fly larvae)",
+    "larva_migrans_nematode": "Larva migrans / nematode (worm)",
+    "tick_bite": "Tick bite",
+    "insect_bite": "Insect bite",
     # Bacterial
+    "lyme_disease": "Lyme disease (tick-borne bacteria)",
     "cellulitis_impetigo": "Cellulitis / impetigo (bacterial)",
     "folliculitis": "Folliculitis (bacterial or fungal)",
     "paronychia": "Paronychia (nail-fold infection)",
     # Fungal
     "tinea_ringworm": "Tinea / ringworm (fungal)",
+    "tinea_versicolor": "Tinea versicolor (fungal)",
+    "candidiasis": "Candidiasis (yeast)",
     "nail_fungus": "Nail fungus (fungal)",
-    # Viral
-    "chickenpox": "Chickenpox (viral)",
-    "shingles": "Shingles (viral)",
-    "herpes_hpv": "Herpes / HPV (viral)",
-    "warts_molluscum": "Warts / molluscum (viral)",
-    "mpox": "Mpox (viral)",
-    "measles": "Measles (viral)",
-    "cowpox": "Cowpox (viral)",
-    "hand_foot_mouth": "Hand, foot and mouth disease (viral)",
-    # Parasites, infestations and tick-borne
-    "scabies": "Scabies (mites)",
-    "lice": "Lice (eyelid / pediculosis)",
-    "tungiasis": "Tungiasis (sand flea)",
-    "myiasis": "Myiasis (fly larvae)",
-    "larva_migrans_nematode": "Larva migrans / nematode (worm)",
-    "lyme_disease": "Lyme disease (tick-borne)",
-    "tick_bite": "Tick bite",
-    # Older models
-    "cutaneous_larva_migrans": "Cutaneous larva migrans (parasitic)",
-    # Reference class
+    # Look-alike classes that are not infections
+    "nail_other": "Nail problem, not an infection",
     "healthy_skin": "Healthy skin (no infection seen)",
 }
 
+# The first term is used as the graph search query, so every label needs one.
 CONDITION_GRAPH_TERMS: dict[str, tuple[str, ...]] = {
-    "cellulitis_impetigo": ("Cellulitis", "Impetigo"),
     "chickenpox": ("Chickenpox", "Varicella"),
-    "cutaneous_larva_migrans": ("Cutaneous Larva Migrans", "Creeping Eruption"),
-    "herpes_hpv": ("Herpes simplex", "Human papillomavirus"),
-    "nail_fungus": ("Nail fungus", "Onychomycosis"),
     "shingles": ("Shingles", "Herpes zoster"),
+    "herpes_simplex": ("Herpes simplex",),
+    "warts": ("Cutaneous warts", "Human papillomavirus"),
+    "molluscum": ("Molluscum contagiosum",),
+    "mpox": ("Mpox",),
+    "measles": ("Measles",),
+    "cowpox": ("Cowpox",),
+    "hand_foot_mouth": ("Hand, foot and mouth disease",),
+    "viral_exanthem": ("Viral exanthem",),
+    "scabies": ("Scabies Infestation", "Sarcoptes scabiei"),
+    "lice": ("Pediculosis",),
+    "tungiasis": ("Tungiasis",),
+    "myiasis": ("Myiasis",),
+    "larva_migrans_nematode": ("Cutaneous Larva Migrans", "Creeping Eruption"),
+    "tick_bite": ("Tick bite",),
+    "insect_bite": ("Insect bite",),
+    "lyme_disease": ("Erythema Migrans", "Borrelia burgdorferi"),
+    "cellulitis_impetigo": ("Cellulitis", "Impetigo"),
+    "folliculitis": ("Folliculitis",),
+    "paronychia": ("Paronychia",),
     "tinea_ringworm": ("Tinea Corporis", "Ringworm", "Dermatophytosis"),
-    "warts_molluscum": ("Cutaneous warts", "Molluscum contagiosum"),
+    "tinea_versicolor": ("Tinea versicolor",),
+    "candidiasis": ("Cutaneous candidiasis", "Candida albicans"),
+    "nail_fungus": ("Nail fungus", "Onychomycosis"),
+    "nail_other": ("Nail disease",),
+    "healthy_skin": ("Healthy skin",),
 }
+
+# Labels the knowledge graph has no node for yet. Remove each one as it is added.
+CONDITIONS_MISSING_FROM_GRAPH = frozenset(
+    {
+        "mpox",
+        "measles",
+        "cowpox",
+        "hand_foot_mouth",
+        "viral_exanthem",
+        "lice",
+        "tungiasis",
+        "myiasis",
+        "tick_bite",
+        "insect_bite",
+        "paronychia",
+        "tinea_versicolor",
+        "nail_other",
+        "healthy_skin",
+    }
+)
 
 
 def condition_graph_terms(condition_label: str) -> tuple[str, ...]:
@@ -137,6 +181,14 @@ def model_version() -> str:
         return MODEL_PATH.stem
 
 
+def model_image_size() -> int:
+    """Input size the installed model was trained at (from its metrics file)."""
+    try:
+        return int(json.loads(METRICS_PATH.read_text())["imgsz"])
+    except (OSError, KeyError, ValueError):
+        return DEFAULT_IMAGE_SIZE
+
+
 def model_class_count() -> int:
     """How many conditions the installed model knows (from its metrics file)."""
     try:
@@ -179,7 +231,7 @@ def classify(image: Image.Image) -> ClassificationResult:
     version = model_version()
     try:
         result = _load_model().predict(
-            strip_exif(image), imgsz=IMAGE_SIZE, verbose=False
+            strip_exif(image), imgsz=model_image_size(), verbose=False
         )[0]
     except Exception:
         logger.exception("Classification failed")

@@ -1,7 +1,11 @@
 """Unit tests for the expanded knowledge graph and dynamic service operations."""
 
 from utils.graph import GRAPH_PATH, KnowledgeGraphService, load_knowledge_graph
-from utils.image import CONDITION_NAMES, condition_graph_terms
+from utils.image import (
+    CONDITION_NAMES,
+    CONDITIONS_MISSING_FROM_GRAPH,
+    condition_graph_terms,
+)
 from utils.models import (
     EdgeId,
     EntityType,
@@ -106,10 +110,11 @@ def test_every_photo_label_resolves_to_existing_graph_concepts() -> None:
         for value in (node.name, *node.aliases)
     }
 
-    for label in CONDITION_NAMES.values():
-        assert all(
-            term.casefold() in graph_names for term in condition_graph_terms(label)
-        ), label
+    for model_label, label in CONDITION_NAMES.items():
+        terms = condition_graph_terms(label)
+        assert terms, label
+        in_graph = all(term.casefold() in graph_names for term in terms)
+        assert in_graph == (model_label not in CONDITIONS_MISSING_FROM_GRAPH), label
 
 
 def test_knowledge_graph_service_add_nodes_and_edges() -> None:

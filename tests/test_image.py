@@ -1,12 +1,16 @@
 """Tests for skin infection image classification."""
 
 import io
+import json
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 from PIL import Image
 
 from utils.image import (
+    CONDITION_GRAPH_TERMS,
+    CONDITION_NAMES,
+    METRICS_PATH,
     UNCERTAIN_LABEL,
     Suggestion,
     classify,
@@ -83,3 +87,9 @@ def test_classify_low_confidence_ranks_uncertain_first():
 
         assert result.low_confidence is True
         assert result.suggestions[0].condition == UNCERTAIN_LABEL
+
+
+def test_every_model_class_has_a_display_name_and_graph_terms():
+    classes = json.loads(METRICS_PATH.read_text())["classes"].values()
+    assert set(classes) <= set(CONDITION_NAMES)
+    assert set(CONDITION_NAMES) == set(CONDITION_GRAPH_TERMS)
