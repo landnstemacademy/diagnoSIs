@@ -14,6 +14,7 @@ import json
 import logging
 from dataclasses import dataclass
 from functools import lru_cache
+from importlib.util import find_spec
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -132,9 +133,7 @@ def model_status() -> tuple[bool, str | None]:
     """Says whether classification can run here, and why not if it can't."""
     if not MODEL_PATH.exists():
         return False, "Classification unavailable: model weights are not installed."
-    try:
-        import ultralytics  # noqa: F401
-    except ImportError:
+    if find_spec("ultralytics") is None:
         return False, (
             "Classification unavailable in this environment "
             "(the in-browser demo can't run the model). Run the app locally."

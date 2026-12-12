@@ -58,6 +58,28 @@ def test_model_status_missing_weights():
         assert "not installed" in (reason or "")
 
 
+def test_model_status_checks_runtime_without_importing_it():
+    with (
+        patch("utils.image.find_spec", return_value=object()),
+        patch(
+            "builtins.__import__", side_effect=AssertionError("unexpected import")
+        ) as importer,
+    ):
+        available, reason = model_status()
+
+    assert available is True
+    assert reason is None
+    importer.assert_not_called()
+
+
+def test_model_status_missing_runtime():
+    with patch("utils.image.find_spec", return_value=None):
+        available, reason = model_status()
+
+    assert available is False
+    assert "can't run the model" in (reason or "")
+
+
 def test_classify_live_model_on_synthetic_image():
     img = Image.new("RGB", (224, 224), color="blue")
     result = classify(img)
