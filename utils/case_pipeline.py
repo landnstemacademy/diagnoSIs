@@ -106,6 +106,7 @@ class CaseAnalysisService:
         image_bytes: bytes | None = None,
         *,
         manual_test_condition: str | None = None,
+        precomputed_photo_result: ClassificationResult | None = None,
     ) -> CaseAnalysisResult:
         if manual_test_condition is not None:
             if manual_test_condition not in CONDITION_NAMES.values():
@@ -125,6 +126,8 @@ class CaseAnalysisService:
                 model_version="Manual test selection",
                 is_manual_test=True,
             )
+        elif precomputed_photo_result is not None:
+            photo_result = precomputed_photo_result
         else:
             photo_result = self._classify_photo(image_bytes)
         related_images = self._search_related_images(photo_result)

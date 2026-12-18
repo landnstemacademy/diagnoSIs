@@ -121,6 +121,31 @@ def test_context_only_analysis_matches_graph_and_searches_publications() -> None
     image_classifier.assert_not_called()
 
 
+def test_case_analysis_uses_precomputed_browser_photo_result() -> None:
+    service, _, _, _, _, image_classifier = _service()
+    precomputed = ClassificationResult(
+        status=FetchStatus.OK,
+        suggestions=(
+            Suggestion(
+                condition="Dermatitis",
+                confidence=0.91,
+                evidence_state=EvidenceState.HYPOTHESIS,
+                model_version="browser ONNX",
+            ),
+        ),
+        model_version="browser ONNX",
+    )
+
+    result = service.analyze(
+        CaseContext(),
+        image_bytes=b"already classified in the browser",
+        precomputed_photo_result=precomputed,
+    )
+
+    assert result.photo_result is precomputed
+    image_classifier.assert_not_called()
+
+
 def test_case_analysis_returns_selected_regions_curated_climate_links() -> None:
     service, graph_service, *_ = _service()
     graph_data = _graph()

@@ -19,7 +19,13 @@ def main() -> None:
         if not directory.exists():
             continue
         for path in directory.rglob("*"):
-            if path.is_file() and path.suffix in {".py", ".json", ".html", ".js"}:
+            if path.is_file() and path.suffix in {
+                ".py",
+                ".json",
+                ".html",
+                ".js",
+                ".onnx",
+            }:
                 file_paths.add(path.relative_to(site_root).as_posix())
 
     manifest_path = site_root / "stlite-files.json"

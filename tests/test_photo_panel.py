@@ -259,10 +259,12 @@ def test_context_only_analysis_without_photo_sets_graph_focus(monkeypatch) -> No
         image_bytes: bytes | None = None,
         *,
         manual_test_condition: str | None = None,
+        precomputed_photo_result: ClassificationResult | None = None,
     ) -> CaseAnalysisResult:
         assert context.symptoms == (symptom,)
         assert image_bytes is None
         assert manual_test_condition is None
+        assert precomputed_photo_result is None
         return CaseAnalysisResult(
             photo_result=None,
             graph_matches=(),
@@ -280,6 +282,10 @@ def test_context_only_analysis_without_photo_sets_graph_focus(monkeypatch) -> No
 
     assert not app.exception
     assert app.session_state["graph_search_input"] == symptom
+    assert any(
+        element.value == "Case analysis complete. Review the results below."
+        for element in app.success
+    )
 
 
 def test_manual_condition_selection_runs_downstream_test_flow(monkeypatch) -> None:
@@ -295,9 +301,11 @@ def test_manual_condition_selection_runs_downstream_test_flow(monkeypatch) -> No
         image_bytes: bytes | None = None,
         *,
         manual_test_condition: str | None = None,
+        precomputed_photo_result: ClassificationResult | None = None,
     ) -> CaseAnalysisResult:
         assert image_bytes is None
         assert manual_test_condition == condition
+        assert precomputed_photo_result is None
         return CaseAnalysisResult(
             photo_result=ClassificationResult(
                 status=FetchStatus.OK,

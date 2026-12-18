@@ -12,6 +12,9 @@ from __future__ import annotations
 import io
 import json
 import logging
+import math
+import sys
+from collections.abc import Sequence
 from dataclasses import dataclass
 from functools import lru_cache
 from importlib.util import find_spec
@@ -114,8 +117,13 @@ def model_version() -> str:
     try:
         metrics = json.loads(METRICS_PATH.read_text())
         return f"{MODEL_PATH.stem} (test top-1 {metrics['test_top1']:.1%})"
-    except (OSError, KeyError, ValueError):
+    except OSError, KeyError, ValueError:
         return MODEL_PATH.stem
+
+
+def is_browser_runtime() -> bool:
+    """Whether the app is running in stlite's browser-hosted Python runtime."""
+    return sys.platform == "emscripten"
 
 
 @lru_cache(maxsize=1)
@@ -131,6 +139,8 @@ def _load_model():
 
 def model_status() -> tuple[bool, str | None]:
     """Says whether classification can run here, and why not if it can't."""
+    if is_browser_runtime():
+        return True, None
     if not MODEL_PATH.exists():
         return False, "Classification unavailable: model weights are not installed."
     if find_spec("ultralytics") is None:
@@ -139,6 +149,56 @@ def model_status() -> tuple[bool, str | None]:
             "(the in-browser demo can't run the model). Run the app locally."
         )
     return True, None
+
+
+def classification_from_probabilities(
+    probabilities: Sequence[float],
+    class_names: Sequence[str] | None = None,
+    *,
+    version: str | None = None,
+) -> ClassificationResult:
+    """Build standard ranked suggestions from classifier probabilities."""
+    names = tuple(class_names or CONDITION_NAMES)
+    if len(probabilities) != len(names) or len(names) != len(CONDITION_NAMES):
+        raise ValueError("Classifier returned an unexpected number of scores.")
+    try:
+        scores = tuple(float(score) for score in probabilities)
+    except (TypeError, ValueError) as error:
+        raise ValueError("Classifier returned invalid scores.") from error
+    if any(not math.isfinite(score) or score < 0 or score > 1 for score in scores):
+        raise ValueError("Classifier returned invalid scores.")
+
+    ranked = sorted(enumerate(scores), key=lambda item: item[1], reverse=True)[:TOP_K]
+    top1 = ranked[0][1]
+    margin = top1 - (ranked[1][1] if len(ranked) > 1 else 0.0)
+    low_confidence = top1 < MIN_CONFIDENCE or margin < MIN_MARGIN
+    model_version_name = version or model_version()
+    suggestions = [
+        Suggestion(
+            condition=CONDITION_NAMES.get(names[index], names[index]),
+            confidence=round(score, 4),
+            evidence_state=EvidenceState.HYPOTHESIS,
+            model_version=model_version_name,
+        )
+        for index, score in ranked
+    ]
+    uncertain = Suggestion(
+        condition=UNCERTAIN_LABEL,
+        confidence=None,
+        evidence_state=EvidenceState.HYPOTHESIS,
+        model_version=model_version_name,
+        is_uncertain=True,
+    )
+    if low_confidence:
+        suggestions.insert(0, uncertain)
+    else:
+        suggestions.append(uncertain)
+    return ClassificationResult(
+        FetchStatus.OK,
+        tuple(suggestions),
+        model_version=model_version_name,
+        low_confidence=low_confidence,
+    )
 
 
 def classify(image: Image.Image) -> ClassificationResult:
@@ -160,36 +220,8 @@ def classify(image: Image.Image) -> ClassificationResult:
             model_version=version,
         )
 
-    probs = result.probs.data.tolist()
-    ranked = sorted(enumerate(probs), key=lambda p: p[1], reverse=True)[:TOP_K]
-    top1 = ranked[0][1]
-    margin = top1 - (ranked[1][1] if len(ranked) > 1 else 0.0)
-    low_confidence = top1 < MIN_CONFIDENCE or margin < MIN_MARGIN
-
-    suggestions = [
-        Suggestion(
-            condition=CONDITION_NAMES.get(result.names[i], result.names[i]),
-            confidence=round(p, 4),
-            evidence_state=EvidenceState.HYPOTHESIS,
-            model_version=version,
-        )
-        for i, p in ranked
-    ]
-    uncertain = Suggestion(
-        condition=UNCERTAIN_LABEL,
-        confidence=None,
-        evidence_state=EvidenceState.HYPOTHESIS,
-        model_version=version,
-        is_uncertain=True,
-    )
-    if low_confidence:
-        suggestions.insert(0, uncertain)
-    else:
-        suggestions.append(uncertain)
-
-    return ClassificationResult(
-        FetchStatus.OK,
-        tuple(suggestions),
-        model_version=version,
-        low_confidence=low_confidence,
+    probabilities = result.probs.data.tolist()
+    class_names = [result.names[index] for index in range(len(probabilities))]
+    return classification_from_probabilities(
+        probabilities, class_names, version=version
     )

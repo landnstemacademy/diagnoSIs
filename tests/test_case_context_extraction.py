@@ -452,3 +452,58 @@ def test_capture_error_does_not_cancel_explicit_browser_fallback(monkeypatch) ->
     assert not app.exception
     assert app.session_state["case_voice_transcription_mode"] == "browser"
     assert any("Browser speech is selected" in item.value for item in app.info)
+
+
+def test_browser_photo_result_is_validated_and_reused(monkeypatch) -> None:
+    component_calls = []
+
+    def classify(image_base64, request_id, *, key):
+        component_calls.append((image_base64, request_id, key))
+        return {
+            "kind": "classification",
+            "requestId": request_id,
+            "scores": [0.02, 0.01, 0.03, 0.04, 0.10, 0.02, 0.73, 0.05],
+        }
+
+    monkeypatch.setattr(photo_panel, "classify_image_in_browser", classify)
+    app = AppTest.from_string(
+        "import streamlit as st\n"
+        "from components.photo_panel import _browser_photo_classification\n"
+        "result, pending = _browser_photo_classification(b'photo')\n"
+        "st.write(pending)\n"
+    ).run()
+
+    assert not app.exception
+    result = app.session_state["browser_photo_result"]
+    assert result.suggestions[0].condition == "Tinea / ringworm (fungal)"
+    assert app.session_state["browser_photo_result_request_id"]
+    assert component_calls[0][0] == "cGhvdG8="
+    assert component_calls[0][2] == "browser_photo_classifier"
+
+    app.run()
+
+    assert not app.exception
+    assert app.session_state["browser_photo_result"] is result
+
+
+def test_browser_photo_component_errors_become_unavailable_results(monkeypatch) -> None:
+    monkeypatch.setattr(
+        photo_panel,
+        "classify_image_in_browser",
+        lambda _image, request_id, **_kwargs: {
+            "kind": "error",
+            "requestId": request_id,
+            "message": "ONNX runtime unavailable",
+        },
+    )
+    app = AppTest.from_string(
+        "import streamlit as st\n"
+        "from components.photo_panel import _browser_photo_classification\n"
+        "result, pending = _browser_photo_classification(b'photo')\n"
+        "st.write(pending)\n"
+    ).run()
+
+    assert not app.exception
+    result = app.session_state["browser_photo_result"]
+    assert result.status.value == "unavailable"
+    assert "ONNX runtime unavailable" in result.message

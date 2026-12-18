@@ -194,7 +194,8 @@ if st.session_state.language_mode == "simple":
 if IS_BROWSER_RUNTIME:
     st.caption(
         "Voice transcription and field extraction run locally in your browser. "
-        "The models download once and are cached; the knowledge graph is bundled."
+        "The photo classifier is bundled and runs in your browser when you add a "
+        "photo. The knowledge graph is bundled."
     )
 service = KnowledgeGraphService()
 case_pipeline = CaseAnalysisService(service)
@@ -205,6 +206,9 @@ if IS_BROWSER_RUNTIME:
     )
     with intake_tab:
         render_photo_panel(case_pipeline)
+        if st.session_state.get("case_analysis_result"):
+            with st.container(border=True):
+                render_case_results()
     with review_tab:
         render_case_review_status()
     with graph_tab:
@@ -249,8 +253,9 @@ else:
     ):
         render_knowledge_graph(service)
 
-with st.container(border=True):
-    render_case_results()
+if not IS_BROWSER_RUNTIME:
+    with st.container(border=True):
+        render_case_results()
 
 with st.container(border=True):
     if IS_BROWSER_RUNTIME:

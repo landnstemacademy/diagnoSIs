@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import re
@@ -12,6 +13,7 @@ from uuid import uuid4
 import streamlit as st
 from pyvis.network import Network
 
+from components.browser_image_classifier import classify_image_in_browser
 from components.graph_component import graph_component
 from components.voice_capture import voice_capture
 from utils.ai.case_context import (
@@ -34,9 +36,13 @@ from utils.case_pipeline import (
 from utils.image import (
     CONDITION_NAMES,
     UNCERTAIN_LABEL,
+    ClassificationResult,
+    classification_from_probabilities,
     condition_graph_terms,
+    is_browser_runtime,
     load_image,
     model_status,
+    model_version,
 )
 from utils.models import FetchStatus
 from utils.text import plain_text
@@ -612,6 +618,62 @@ def _infer_regional_climate_similarities(
     return tuple(similarities.values())
 
 
+def _browser_photo_classification(
+    image_bytes: bytes,
+) -> tuple[ClassificationResult | None, bool]:
+    request_id = hashlib.sha256(image_bytes).hexdigest()
+    if st.session_state.get("browser_photo_request_id") != request_id:
+        st.session_state["browser_photo_request_id"] = request_id
+        st.session_state.pop("browser_photo_result", None)
+        st.session_state.pop("browser_photo_result_request_id", None)
+
+    response = classify_image_in_browser(
+        base64.b64encode(image_bytes).decode("ascii"),
+        request_id,
+        key="browser_photo_classifier",
+    )
+    if (
+        isinstance(response, dict)
+        and response.get("requestId") == request_id
+        and response.get("kind") in {"classification", "error"}
+        and st.session_state.get("browser_photo_result_request_id") != request_id
+    ):
+        if response["kind"] == "classification":
+            scores = response.get("scores")
+            try:
+                if not isinstance(scores, list):
+                    raise TypeError("The browser model returned invalid scores.")
+                result = classification_from_probabilities(
+                    scores,
+                    version=model_version(),
+                )
+            except (TypeError, ValueError) as error:
+                result = ClassificationResult(
+                    status=FetchStatus.UNAVAILABLE,
+                    message=f"Browser photo classification failed: {error}",
+                    model_version=model_version(),
+                )
+        else:
+            message = response.get("message")
+            result = ClassificationResult(
+                status=FetchStatus.UNAVAILABLE,
+                message=(
+                    f"Browser photo classification failed: {message}"
+                    if isinstance(message, str)
+                    else "Browser photo classification failed."
+                ),
+                model_version=model_version(),
+            )
+        st.session_state["browser_photo_result"] = result
+        st.session_state["browser_photo_result_request_id"] = request_id
+
+    result = st.session_state.get("browser_photo_result")
+    ready = st.session_state.get("browser_photo_result_request_id") == request_id
+    if isinstance(result, ClassificationResult) and ready:
+        return result, False
+    return None, True
+
+
 def render_photo_panel(service: CaseAnalysisService) -> None:
     """Draw optional context/photo inputs and run the explicit case pipeline."""
     st.subheader("Case intake")
@@ -752,6 +814,21 @@ def render_photo_panel(service: CaseAnalysisService) -> None:
         if close_up is not None and manual_test_condition is None
         else None
     )
+    browser_photo_result = None
+    browser_inference_pending = False
+    if is_browser_runtime():
+        if image_bytes is not None:
+            browser_photo_result, browser_inference_pending = (
+                _browser_photo_classification(image_bytes)
+            )
+        else:
+            for key in (
+                "browser_photo_request_id",
+                "browser_photo_result",
+                "browser_photo_result_request_id",
+            ):
+                st.session_state.pop(key, None)
+
     signature = _case_signature(context, image_bytes, manual_test_condition)
     st.session_state["case_input_signature"] = signature
     stored = st.session_state.get(_RESULT_KEY)
@@ -763,7 +840,15 @@ def render_photo_panel(service: CaseAnalysisService) -> None:
             context.region or "All Mapped Regions"
         )
 
-    if st.button("Analyze case", type="primary", key="analyze_case"):
+    if browser_inference_pending:
+        st.info("Waiting for the in-browser photo model to finish.")
+
+    if st.button(
+        "Analyze case",
+        type="primary",
+        key="analyze_case",
+        disabled=browser_inference_pending,
+    ):
         has_input = any(
             (
                 context.body_site,
@@ -786,6 +871,7 @@ def render_photo_panel(service: CaseAnalysisService) -> None:
                     context,
                     image_bytes,
                     manual_test_condition=manual_test_condition,
+                    precomputed_photo_result=browser_photo_result,
                 )
             st.session_state[_RESULT_KEY] = {
                 "signature": signature,
@@ -816,6 +902,7 @@ def render_photo_panel(service: CaseAnalysisService) -> None:
                 )
                 if focus_term:
                     st.session_state["graph_search_query"] = focus_term
+            st.success("Case analysis complete. Review the results below.")
 
 
 def render_case_review_status() -> None:
