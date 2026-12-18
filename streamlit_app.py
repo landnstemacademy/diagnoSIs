@@ -15,7 +15,7 @@ from utils.graph import KnowledgeGraphService
 from utils.language import install_streamlit_text_simplifier
 
 st.set_page_config(
-    page_title="dAIgnosis",
+    page_title="diagnoSIs",
     page_icon=":material/biotech:",
     layout="wide",
     initial_sidebar_state="collapsed",
@@ -63,27 +63,6 @@ st.markdown(
         background-color: #075f29 !important;
         border-color: #075f29 !important;
     }
-    .brand-ai {
-        display: inline-block;
-        position: relative;
-        color: #16ae4b;
-        font-size: 0.9em;
-        line-height: 1;
-        margin: 0 0.15em;
-        vertical-align: middle;
-    }
-    .brand-ai-a {
-        display: inline-block;
-        transform: rotate(90deg);
-        transform-origin: center;
-    }
-    .brand-ai-i {
-        position: absolute;
-        top: calc(100% - 0.5em);
-        left: 50%;
-        line-height: 1;
-        transform: translateX(-50%) rotate(90deg);
-    }
     </style>
     """,
     unsafe_allow_html=True,
@@ -95,15 +74,19 @@ title_column, mode_column, _ = st.columns(
 )
 with title_column:
     st.markdown(
-        '<h1 class="brand-title" aria-label="dAIgnosis">'
-        'd<span class="brand-ai"><span class="brand-ai-a">A</span>'
-        '<span class="brand-ai-i">I</span></span>'
-        "gnosis</h1>",
+        '<h1 class="brand-title" aria-label="diagnoSIs">'
+        'diagno<span style="color: #16ae4b;">SI</span>s</h1>',
         unsafe_allow_html=True,
     )
 
-if "language_mode" not in st.session_state:
+if st.session_state.get("language_mode") not in {"expert", "simple"}:
     st.session_state.language_mode = "expert"
+
+
+def set_language_mode(mode: str) -> None:
+    st.session_state.language_mode = mode
+    st.session_state.pop("language_mode_error", None)
+
 
 with mode_column, st.container(key="mode_selector"):
     expert_column, simple_column = st.columns(2, gap="small")
@@ -114,9 +97,10 @@ with mode_column, st.container(key="mode_selector"):
         else "secondary",
         width="stretch",
         key="expert_mode_toggle",
+        on_click=set_language_mode,
+        args=("expert",),
     ):
-        st.session_state.language_mode = "expert"
-        st.session_state.pop("language_mode_error", None)
+        pass
     if simple_column.button(
         "Simple Mode",
         type="primary"
@@ -124,19 +108,20 @@ with mode_column, st.container(key="mode_selector"):
         else "secondary",
         width="stretch",
         key="simple_mode_toggle",
+        on_click=set_language_mode,
+        args=("simple",),
     ):
-        st.session_state.language_mode = "simple"
-        st.session_state.pop("language_mode_error", None)
+        pass
 
 font_import = (
-    '@import url("https://fonts.googleapis.com/css2?family=Permanent+Marker&display=swap");'
+    '@import url("https://fonts.googleapis.com/css2?family=Playfair+Display:wght@400;500;600;700&display=swap");'
     if st.session_state.language_mode == "simple"
-    else ""
+    else '@import url("https://fonts.googleapis.com/css2?family=Poppins:wght@400;500;600;700&display=swap");'
 )
 font_family = (
-    '"Permanent Marker", cursive'
+    '"Playfair Display", serif'
     if st.session_state.language_mode == "simple"
-    else '"Times New Roman", Times, serif'
+    else '"Poppins", sans-serif'
 )
 st.markdown(
     f"""

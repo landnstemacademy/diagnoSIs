@@ -271,11 +271,6 @@ def _wrap_streamlit_function(name: str, original: Any) -> Any:
                     args[0] = _simplify_if_selected(args[0])
                 elif isinstance(kwargs.get("label"), str):
                     kwargs["label"] = _simplify_if_selected(kwargs["label"])
-                if name in _OPTION_METHODS:
-                    display = kwargs.get("format_func") or str
-                    kwargs["format_func"] = lambda option: _simplify_if_selected(
-                        str(display(option))
-                    )
                 for parameter in ("help", "placeholder"):
                     if isinstance(kwargs.get(parameter), str):
                         kwargs[parameter] = _simplify_if_selected(kwargs[parameter])
@@ -293,9 +288,9 @@ def _wrap_streamlit_function(name: str, original: Any) -> Any:
         args = list(args)
         if name == "markdown":
             body = args[0] if args else kwargs.get("body")
-            if isinstance(body, str) and (
-                "<style" in body.lower() or 'aria-label="dAIgnosis"' in body
-            ):
+            if kwargs.get("unsafe_allow_html") is True:
+                return original(*args, **kwargs)
+            if isinstance(body, str) and "<style" in body.lower():
                 return original(*args, **kwargs)
 
         if name == "tabs":
