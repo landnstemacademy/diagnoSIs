@@ -1,15 +1,22 @@
 """Reusable pieces of the dashboard interface."""
 
-from components.ai_discovery import render_ai_discovery
-from components.api_explorer import render_api_explorer
-from components.graph_view import render_knowledge_graph
-from components.map_view import render_map_overlay
-from components.photo_panel import render_photo_panel
+from importlib import import_module
 
-__all__ = [
-    "render_ai_discovery",
-    "render_api_explorer",
-    "render_knowledge_graph",
-    "render_map_overlay",
-    "render_photo_panel",
-]
+_EXPORTS = {
+    "render_ai_discovery": "components.ai_discovery",
+    "render_api_explorer": "components.api_explorer",
+    "render_knowledge_graph": "components.graph_view",
+    "render_map_overlay": "components.map_view",
+    "render_photo_panel": "components.photo_panel",
+}
+
+__all__ = list(_EXPORTS)
+
+
+def __getattr__(name: str):
+    module_name = _EXPORTS.get(name)
+    if module_name is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    value = getattr(import_module(module_name), name)
+    globals()[name] = value
+    return value

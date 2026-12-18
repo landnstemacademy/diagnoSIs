@@ -35,6 +35,7 @@ jobs:
           cp streamlit_app.py _site/
           cp -R components utils data _site/
           cp consolidated_health_data.json _site/
+          python scripts/build_stlite_manifest.py _site
 
       - name: Upload site artifact
         uses: actions/upload-pages-artifact@v3

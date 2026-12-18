@@ -6,50 +6,47 @@
     <title>dAIgnosis</title>
     <link
       rel="stylesheet"
-      href="https://cdn.jsdelivr.net/npm/@stlite/browser@0.85.1/build/stlite.css"
+      href="https://cdn.jsdelivr.net/npm/@stlite/browser@1.14.0/build/stlite.css"
     />
   </head>
   <body>
     <div id="root"></div>
     <script type="module">
-      import { mount } from "https://cdn.jsdelivr.net/npm/@stlite/browser@0.85.1/build/stlite.js";
+      import { mount } from "https://cdn.jsdelivr.net/npm/@stlite/browser@1.14.0/build/stlite.js";
 
-      mount(
-        {
-          entrypoint: "streamlit_app.py",
-          requirements: ["networkx", "pyvis"],
-          files: {
-            "streamlit_app.py": { url: "./streamlit_app.py" },
-            "components/__init__.py": { url: "./components/__init__.py" },
-            "components/graph_view.py": { url: "./components/graph_view.py" },
-            "components/photo_panel.py": { url: "./components/photo_panel.py" },
-            "components/graph_component.py": {
-              url: "./components/graph_component.py",
-            },
-            "components/graph_component/index.html": {
-              url: "./components/graph_component/index.html",
-            },
-            "utils/__init__.py": { url: "./utils/__init__.py" },
-            "utils/entities.py": { url: "./utils/entities.py" },
-            "utils/graph.py": { url: "./utils/graph.py" },
-            "utils/image.py": { url: "./utils/image.py" },
-            "utils/models.py": { url: "./utils/models.py" },
-            "data/knowledge_graph.json": { url: "./data/knowledge_graph.json" },
-            "consolidated_health_data.json": {
-              url: "./consolidated_health_data.json",
+      const root = document.getElementById("root");
+
+      async function startApp() {
+        const response = await fetch("./stlite-files.json");
+        if (!response.ok) {
+          throw new Error(`Could not load the app file manifest (${response.status}).`);
+        }
+        const paths = await response.json();
+        const files = Object.fromEntries(
+          paths.map((path) => [path, { url: `./${path}` }]),
+        );
+
+        mount(
+          {
+            entrypoint: "streamlit_app.py",
+            requirements: ["networkx", "pyvis", "requests"],
+            files,
+            streamlitConfig: {
+              "client.toolbarMode": "viewer",
+              "theme.base": "dark",
+              "theme.primaryColor": "#16ae4b",
+              "theme.backgroundColor": "#2a2a2a",
+              "theme.secondaryBackgroundColor": "#121212",
+              "theme.textColor": "#ffffff",
             },
           },
-          streamlitConfig: {
-            "client.toolbarMode": "viewer",
-            "theme.base": "dark",
-            "theme.primaryColor": "#16ae4b",
-            "theme.backgroundColor": "#2a2a2a",
-            "theme.secondaryBackgroundColor": "#121212",
-            "theme.textColor": "#ffffff",
-          },
-        },
-        document.getElementById("root"),
-      );
+          root,
+        );
+      }
+
+      startApp().catch((error) => {
+        root.textContent = `The browser demo could not start: ${error.message}`;
+      });
     </script>
   </body>
 </html>

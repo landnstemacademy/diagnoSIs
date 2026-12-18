@@ -7,6 +7,7 @@ import json
 import re
 from dataclasses import asdict, dataclass
 from datetime import date
+from uuid import uuid4
 
 import streamlit as st
 from pyvis.network import Network
@@ -19,9 +20,9 @@ from utils.ai.case_context import (
     REGION_OPTIONS,
     SYMPTOM_OPTIONS,
     CaseContextDraft,
-    extract_case_context,
+    browser_extraction_config,
+    validate_case_context,
 )
-from utils.ai.whistle import transcribe_case_audio
 from utils.api.wikimedia_commons import CommonsImage
 from utils.case_pipeline import (
     CaseAnalysisResult,
@@ -226,15 +227,14 @@ def _display_case_value(value: object) -> str:
     return str(value)
 
 
-def _extract_case_voice_transcript(transcript: str) -> None:
+def _apply_case_voice_extraction(transcript: str, extraction: object) -> None:
     st.session_state.pop("case_voice_proposal", None)
     st.session_state.pop("case_voice_proposal_transcript", None)
     st.session_state.pop("case_voice_applied_fields", None)
     st.session_state.pop("case_voice_skipped_fields", None)
     st.session_state.pop("case_voice_error", None)
     try:
-        with st.spinner("Extracting case details with Needle 3 on the app server..."):
-            draft = extract_case_context(transcript)
+        draft = validate_case_context(extraction, transcript)
         proposal = _case_context_proposal(draft)
         if not proposal:
             raise ValueError(
@@ -244,6 +244,11 @@ def _extract_case_voice_transcript(transcript: str) -> None:
         st.session_state["case_voice_proposal_transcript"] = transcript
     except (OSError, RuntimeError, TypeError, ValueError) as error:
         st.session_state["case_voice_error"] = str(error)
+
+
+def _request_case_voice_extraction() -> None:
+    st.session_state["case_voice_extract_request_id"] = uuid4().hex
+    st.session_state.pop("case_voice_error", None)
 
 
 def _enable_browser_speech_fallback() -> None:
@@ -257,6 +262,8 @@ def _render_case_voice_button() -> bool:
         )
     elif "case_voice_transcription_error" in st.session_state:
         status_message = "Whistle failed. Review the error and choose a fallback."
+    elif st.session_state.get("case_voice_extract_request_id"):
+        status_message = "Extracting case details locally with Needle…"
     elif "case_voice_proposal" in st.session_state:
         status_message = "Suggestions ready below. Review before applying."
     elif "case_voice_error" in st.session_state:
@@ -267,6 +274,7 @@ def _render_case_voice_button() -> bool:
         status_message = "Tap once to start; tap again when you are done speaking."
 
     current_transcript = st.session_state.get("case_voice_transcript", "")
+    extraction_config = browser_extraction_config()
     voice_result = voice_capture(
         current_transcript if isinstance(current_transcript, str) else "",
         status_message,
@@ -276,6 +284,11 @@ def _render_case_voice_button() -> bool:
         transcription_result_event_id=st.session_state.get(
             "case_voice_transcription_result_event_id"
         ),
+        extraction_request_id=st.session_state.get(
+            "case_voice_extract_request_id"
+        ),
+        extraction_tool=extraction_config["tool"],
+        extraction_system=extraction_config["system"],
         key="case_voice_capture",
     )
     new_transcript = bool(st.session_state.pop("case_voice_pending_extraction", False))
@@ -289,28 +302,7 @@ def _render_case_voice_button() -> bool:
                 st.session_state.pop("case_voice_proposal", None)
                 st.session_state.pop("case_voice_proposal_transcript", None)
         if (
-            kind == "audio"
-            and isinstance(event_id, str)
-            and event_id != st.session_state.get("case_voice_last_event_id")
-        ):
-            st.session_state["case_voice_last_event_id"] = event_id
-            audio_base64 = voice_result.get("audioBase64")
-            try:
-                if not isinstance(audio_base64, str):
-                    raise TypeError("No audio recording was received.")
-                transcript = transcribe_case_audio(audio_base64)
-            except (OSError, RuntimeError, TypeError, ValueError) as error:
-                st.session_state["case_voice_transcription_error"] = str(error)
-                st.session_state["case_voice_transcription_mode"] = "whistle"
-            else:
-                st.session_state.pop("case_voice_transcription_error", None)
-                st.session_state["case_voice_transcription_mode"] = "whistle"
-                st.session_state["case_voice_transcript"] = transcript
-                st.session_state["case_voice_pending_extraction"] = True
-            st.session_state["case_voice_transcription_result_event_id"] = event_id
-            st.rerun()
-        if (
-            kind in {"browser_error", "capture_error"}
+            kind in {"browser_error", "capture_error", "transcription_error"}
             and isinstance(event_id, str)
             and event_id != st.session_state.get("case_voice_last_event_id")
         ):
@@ -321,6 +313,33 @@ def _render_case_voice_button() -> bool:
             )
             st.session_state["case_voice_transcription_mode"] = "whistle"
         if (
+            kind == "extraction_complete"
+            and isinstance(event_id, str)
+            and event_id == st.session_state.get("case_voice_extract_request_id")
+            and event_id != st.session_state.get("case_voice_last_event_id")
+        ):
+            st.session_state["case_voice_last_event_id"] = event_id
+            st.session_state.pop("case_voice_extract_request_id", None)
+            extraction = voice_result.get("extraction")
+            extraction_transcript = voice_result.get("transcript")
+            if not isinstance(extraction_transcript, str):
+                extraction_transcript = st.session_state.get(
+                    "case_voice_transcript", ""
+                )
+            _apply_case_voice_extraction(extraction_transcript, extraction)
+        if (
+            kind == "extraction_error"
+            and isinstance(event_id, str)
+            and event_id == st.session_state.get("case_voice_extract_request_id")
+            and event_id != st.session_state.get("case_voice_last_event_id")
+        ):
+            st.session_state["case_voice_last_event_id"] = event_id
+            st.session_state.pop("case_voice_extract_request_id", None)
+            message = voice_result.get("message")
+            st.session_state["case_voice_error"] = (
+                message if isinstance(message, str) else "Needle extraction failed."
+            )
+        if (
             kind == "complete"
             and isinstance(event_id, str)
             and isinstance(transcript, str)
@@ -328,6 +347,7 @@ def _render_case_voice_button() -> bool:
         ):
             st.session_state["case_voice_last_event_id"] = event_id
             st.session_state["case_voice_transcript"] = transcript
+            st.session_state["case_voice_transcription_result_event_id"] = event_id
             st.session_state["case_voice_transcription_mode"] = "whistle"
             st.session_state.pop("case_voice_transcription_error", None)
             new_transcript = True
@@ -346,9 +366,12 @@ def _render_case_voice_review(new_transcript: bool) -> None:
         st.session_state.pop("case_voice_proposal", None)
         st.session_state.pop("case_voice_proposal_transcript", None)
 
-    extract_button_clicked = st.button("Extract fields", key="extract_case_voice")
-    if new_transcript or extract_button_clicked:
-        _extract_case_voice_transcript(transcript)
+    if st.button("Extract fields", key="extract_case_voice"):
+        _request_case_voice_extraction()
+        st.rerun()
+    if new_transcript:
+        _request_case_voice_extraction()
+        st.rerun()
 
     error = st.session_state.get("case_voice_error")
     if isinstance(error, str):
@@ -610,8 +633,9 @@ def render_photo_panel(service: CaseAnalysisService) -> None:
     ):
         _render_case_voice_review(new_transcript)
         st.caption(
-            "Whistle transcribes audio on the app server; Needle 3 extracts case "
-            "details there. If Whistle fails, browser speech is an optional "
+            "Whistle transcription and Needle extraction run locally in your "
+            "browser. Model weights download from Cactus/Hugging Face on first "
+            "use and are cached. If Whistle fails, browser speech is an optional "
             "user-selected fallback and may send audio to its provider. Type or "
             "paste a transcript if you prefer."
         )
@@ -1234,13 +1258,13 @@ def _render_evidence_detail(match: CaseEvidenceMatch) -> None:
     else:
         st.caption("No source citation is recorded.")
     if edge.supporting_text or edge.limitations:
-        with st.expander("Supporting details", expanded=False):
-            if edge.supporting_text:
-                st.markdown("**Supporting passage**")
-                st.write(plain_text(edge.supporting_text))
-            if edge.limitations:
-                st.markdown("**Limitations**")
-                st.write(plain_text(edge.limitations))
+        st.markdown("**Supporting details**")
+        if edge.supporting_text:
+            st.markdown("**Supporting passage**")
+            st.write(plain_text(edge.supporting_text))
+        if edge.limitations:
+            st.markdown("**Limitations**")
+            st.write(plain_text(edge.limitations))
 
 
 def _case_edge_label(match: CaseEvidenceMatch) -> str:
@@ -1672,8 +1696,8 @@ def _render_literature(
                     preview = abstract[:420].rsplit(" ", 1)[0]
                     st.caption("No extracted graph summary; abstract preview:")
                     st.write(f"{preview}…" if len(abstract) > len(preview) else preview)
-                with st.expander("Full abstract (plain text)", expanded=False):
-                    st.write(abstract)
+                st.markdown("**Full abstract (plain text)**")
+                st.write(abstract)
 
 
 def _render_regional_sources(sources: tuple[SourceResult, ...]) -> None:

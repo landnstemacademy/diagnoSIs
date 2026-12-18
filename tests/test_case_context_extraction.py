@@ -12,7 +12,9 @@ from utils.ai.case_context import (
     SYMPTOM_OPTIONS,
     CaseContextDraft,
     _validate_draft,
+    browser_extraction_config,
     extract_case_context,
+    validate_case_context,
 )
 
 
@@ -67,6 +69,29 @@ def test_extract_case_context_uses_constrained_schema_and_returns_draft(
 def test_validate_draft_rejects_unsupported_or_empty_extractions(values) -> None:
     with pytest.raises(ValueError):
         _validate_draft(values, "Some case details.")
+
+
+def test_browser_extraction_config_matches_python_validation_schema() -> None:
+    config = browser_extraction_config()
+
+    assert config["tool"]["name"] == "extract_case_context"
+    parameters = config["tool"]["parameters"]
+    assert parameters["additionalProperties"] is False
+    assert parameters["properties"]["region"]["enum"] == list(REGION_OPTIONS)
+    assert isinstance(config["system"], str)
+
+
+def test_validate_case_context_accepts_browser_extraction_and_keeps_grounding() -> None:
+    draft = validate_case_context(
+        {
+            "region": "Tennessee",
+            "symptoms": ["Pain / tenderness", "Edema (swelling)"],
+        },
+        "Pain and swelling in Tennessee.",
+    )
+
+    assert draft.region == "Tennessee"
+    assert draft.symptoms == ("Pain / tenderness", "Edema (swelling)")
 
 
 def test_validate_draft_discards_ungrounded_symptoms_and_inferred_dates() -> None:
@@ -166,24 +191,28 @@ def test_validate_draft_prefers_explicit_exposure_from_transcript() -> None:
 def test_case_intake_reviews_voice_fields_without_overwriting_existing_values(
     monkeypatch,
 ) -> None:
-    monkeypatch.setattr(
-        photo_panel,
-        "voice_capture",
-        lambda *_args, **_kwargs: {
-            "eventId": "voice-event-1",
-            "kind": "complete",
-            "transcript": "Pain in Tennessee.",
-        },
-    )
-    monkeypatch.setattr(
-        photo_panel,
-        "extract_case_context",
-        lambda _transcript: CaseContextDraft(
-            body_site="Generalized",
-            region="Tennessee",
-            symptoms=("Pain / tenderness",),
-        ),
-    )
+    latest_event = {
+        "eventId": "voice-event-1",
+        "kind": "complete",
+        "transcript": "Generalized pain in Tennessee.",
+    }
+
+    def capture(*_args, **kwargs):
+        request_id = kwargs.get("extraction_request_id")
+        if request_id:
+            latest_event.update({
+                "eventId": request_id,
+                "kind": "extraction_complete",
+                "transcript": "Generalized pain in Tennessee.",
+                "extraction": {
+                    "body_site": "Generalized",
+                    "region": "Tennessee",
+                    "symptoms": ["Pain / tenderness"],
+                },
+            })
+        return latest_event
+
+    monkeypatch.setattr(photo_panel, "voice_capture", capture)
 
     app = AppTest.from_file(
         str(Path(__file__).parents[1] / "streamlit_app.py"), default_timeout=30
@@ -219,9 +248,12 @@ def test_voice_component_has_resizable_textarea_and_embedded_mic() -> None:
     assert "new ResizeObserver" in component_html
     assert 'id="transcript"' in component_html
     assert 'id="transcription-progress"' in component_html
-    assert "Transcribing with Whistle" in component_html
-    assert "setTranscribing(true)" in component_html
+    assert "Running local AI" in component_html
+    assert "setProcessing(true" in component_html
     assert "input.placeholder = active" in component_html
+    assert "components/voice_capture/cactus_worker.js" in component_html
+    assert "new URL(\"./cactus_worker.js\", document.baseURI)" in component_html
+    assert "audioBase64" not in component_html
     assert "args.transcription_result_event_id === pendingTranscriptionEventId" in (
         component_html
     )
@@ -237,17 +269,28 @@ def test_voice_component_has_resizable_textarea_and_embedded_mic() -> None:
     assert ":has(.st-key-case_voice_capture)" in app_source
 
 
+def test_browser_worker_pins_and_verifies_cactus_assets() -> None:
+    worker = (
+        Path(__file__).parents[1]
+        / "components/voice_capture/cactus_worker.js"
+    ).read_text()
+
+    assert "Cactus-Compute/cactus/resolve/d5ad8824" in worker
+    assert "Cactus-Compute/needle3/resolve/c95d25b4" in worker
+    assert "Cactus-Compute/whistle/resolve/88cb00ee" in worker
+    assert 'crypto.subtle.digest("SHA-256"' in worker
+    assert "caches.open(CACHE_NAME)" in worker
+    assert "cactus_transcribe" in worker
+    assert "cactus_complete" in worker
+
+
+def test_pages_installs_requests_for_browser_modules() -> None:
+    page = (Path(__file__).parents[1] / "docs/index.html").read_text()
+
+    assert 'requirements: ["networkx", "pyvis", "requests"]' in page
+
+
 def test_editing_transcript_invalidates_stale_extraction_proposal(monkeypatch) -> None:
-    monkeypatch.setattr(
-        photo_panel,
-        "voice_capture",
-        lambda *_args, **_kwargs: result["value"],
-    )
-    monkeypatch.setattr(
-        photo_panel,
-        "extract_case_context",
-        lambda _transcript: CaseContextDraft(region="Tennessee"),
-    )
     result = {
         "value": {
             "eventId": "voice-event-2",
@@ -255,13 +298,26 @@ def test_editing_transcript_invalidates_stale_extraction_proposal(monkeypatch) -
             "transcript": "Pain in Tennessee.",
         }
     }
+
+    def capture(*_args, **kwargs):
+        request_id = kwargs.get("extraction_request_id")
+        if request_id:
+            return {
+                "eventId": request_id,
+                "kind": "extraction_complete",
+                "transcript": "Pain in Tennessee.",
+                "extraction": {"region": "Tennessee"},
+            }
+        return result["value"]
+
+    monkeypatch.setattr(photo_panel, "voice_capture", capture)
     app = AppTest.from_file(
         str(Path(__file__).parents[1] / "streamlit_app.py"), default_timeout=30
     ).run()
     assert any(button.label == "Fill empty fields" for button in app.button)
 
     result["value"] = {
-        "eventId": None,
+        "eventId": "voice-event-edited",
         "kind": "draft",
         "transcript": "A different case.",
     }
@@ -275,20 +331,21 @@ def test_editing_transcript_invalidates_stale_extraction_proposal(monkeypatch) -
 def test_voice_extraction_failure_is_visible_and_transcript_remains_editable(
     monkeypatch,
 ) -> None:
-    monkeypatch.setattr(
-        photo_panel,
-        "voice_capture",
-        lambda *_args, **_kwargs: {
+    def capture(*_args, **kwargs):
+        request_id = kwargs.get("extraction_request_id")
+        if request_id:
+            return {
+                "eventId": request_id,
+                "kind": "extraction_error",
+                "message": "local model unavailable",
+            }
+        return {
             "eventId": "voice-event-failure",
             "kind": "complete",
             "transcript": "Pain in Tennessee.",
-        },
-    )
+        }
 
-    def fail_extraction(_transcript):
-        raise RuntimeError("local model unavailable")
-
-    monkeypatch.setattr(photo_panel, "extract_case_context", fail_extraction)
+    monkeypatch.setattr(photo_panel, "voice_capture", capture)
     app = AppTest.from_file(
         str(Path(__file__).parents[1] / "streamlit_app.py"), default_timeout=30
     ).run()
@@ -302,19 +359,15 @@ def test_whistle_failure_requires_explicit_browser_fallback(monkeypatch) -> None
     modes = []
     voice_event = {
         "eventId": "voice-event-audio-failure",
-        "kind": "audio",
-        "audioBase64": "encoded-audio",
+        "kind": "transcription_error",
+        "message": "Whistle unavailable",
     }
 
     def capture(*_args, **kwargs):
         modes.append(kwargs["transcription_mode"])
         return voice_event
 
-    def fail_transcription(_audio):
-        raise RuntimeError("Whistle unavailable")
-
     monkeypatch.setattr(photo_panel, "voice_capture", capture)
-    monkeypatch.setattr(photo_panel, "transcribe_case_audio", fail_transcription)
     app = AppTest.from_file(
         str(Path(__file__).parents[1] / "streamlit_app.py"), default_timeout=30
     ).run()
@@ -337,32 +390,29 @@ def test_whistle_failure_requires_explicit_browser_fallback(monkeypatch) -> None
 def test_whistle_audio_event_is_processed_only_once(monkeypatch) -> None:
     voice_event = {
         "eventId": "voice-event-audio-success",
-        "kind": "audio",
-        "audioBase64": "encoded-audio",
+        "kind": "complete",
+        "transcript": "Pain in Tennessee.",
     }
-    calls = []
     component_transcripts = []
     component_result_event_ids = []
 
     def capture(transcript, *_args, **_kwargs):
         component_transcripts.append(transcript)
         component_result_event_ids.append(_kwargs.get("transcription_result_event_id"))
+        request_id = _kwargs.get("extraction_request_id")
+        if request_id:
+            return {
+                "eventId": request_id,
+                "kind": "extraction_complete",
+                "transcript": "Pain in Tennessee.",
+                "extraction": {"region": "Tennessee"},
+            }
         return voice_event
 
     monkeypatch.setattr(
         photo_panel,
         "voice_capture",
         capture,
-    )
-    monkeypatch.setattr(
-        photo_panel,
-        "transcribe_case_audio",
-        lambda audio: calls.append(audio) or "Pain in Tennessee.",
-    )
-    monkeypatch.setattr(
-        photo_panel,
-        "extract_case_context",
-        lambda _transcript: CaseContextDraft(region="Tennessee"),
     )
     app = AppTest.from_file(
         str(Path(__file__).parents[1] / "streamlit_app.py"), default_timeout=30
@@ -371,11 +421,12 @@ def test_whistle_audio_event_is_processed_only_once(monkeypatch) -> None:
     app.run()
 
     assert not app.exception
-    assert calls == ["encoded-audio"]
     assert app.session_state["case_voice_transcript"] == "Pain in Tennessee."
     assert app.session_state["case_voice_proposal"]["case_region"] == "Tennessee"
     assert component_transcripts[-1] == "Pain in Tennessee."
-    assert component_result_event_ids[-1] == voice_event["eventId"]
+    assert app.session_state["case_voice_transcription_result_event_id"] == (
+        voice_event["eventId"]
+    )
 
 
 def test_capture_error_does_not_cancel_explicit_browser_fallback(monkeypatch) -> None:

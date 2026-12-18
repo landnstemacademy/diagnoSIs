@@ -1,10 +1,10 @@
 """Regional Diagnosis and Discovery Dashboard web application."""
 
+import sys
+
 import streamlit as st
 
-from components.ai_discovery import render_ai_discovery
 from components.graph_view import render_knowledge_graph
-from components.map_view import render_map_overlay
 from components.photo_panel import (
     render_case_results,
     render_case_review_status,
@@ -12,7 +12,13 @@ from components.photo_panel import (
 )
 from utils.case_pipeline import CaseAnalysisService
 from utils.graph import KnowledgeGraphService
-from utils.language import install_streamlit_text_simplifier
+
+IS_BROWSER_RUNTIME = sys.platform == "emscripten"
+
+if not IS_BROWSER_RUNTIME:
+    from components.ai_discovery import render_ai_discovery
+    from components.map_view import render_map_overlay
+    from utils.language import install_streamlit_text_simplifier
 
 st.set_page_config(
     page_title="diagnoSIs",
@@ -101,59 +107,79 @@ with title_column:
         unsafe_allow_html=True,
     )
 
-if st.session_state.get("language_mode") not in {"expert", "simple"}:
+if IS_BROWSER_RUNTIME:
     st.session_state.language_mode = "expert"
+else:
+    if st.session_state.get("language_mode") not in {"expert", "simple"}:
+        st.session_state.language_mode = "expert"
 
+    def set_language_mode(mode: str) -> None:
+        st.session_state.language_mode = mode
+        st.session_state.pop("language_mode_error", None)
 
-def set_language_mode(mode: str) -> None:
-    st.session_state.language_mode = mode
-    st.session_state.pop("language_mode_error", None)
+    with mode_column, st.container(key="mode_selector"):
+        expert_column, simple_column = st.columns(2, gap="small")
+        if expert_column.button(
+            "Expert Mode",
+            type=(
+                "primary"
+                if st.session_state.language_mode == "expert"
+                else "secondary"
+            ),
+            width="stretch",
+            key="expert_mode_toggle",
+            on_click=set_language_mode,
+            args=("expert",),
+        ):
+            pass
+        if simple_column.button(
+            "Simple Mode",
+            type=(
+                "primary"
+                if st.session_state.language_mode == "simple"
+                else "secondary"
+            ),
+            width="stretch",
+            key="simple_mode_toggle",
+            on_click=set_language_mode,
+            args=("simple",),
+        ):
+            pass
 
-
-with mode_column, st.container(key="mode_selector"):
-    expert_column, simple_column = st.columns(2, gap="small")
-    if expert_column.button(
-        "Expert Mode",
-        type="primary" if st.session_state.language_mode == "expert" else "secondary",
-        width="stretch",
-        key="expert_mode_toggle",
-        on_click=set_language_mode,
-        args=("expert",),
-    ):
-        pass
-    if simple_column.button(
-        "Simple Mode",
-        type="primary" if st.session_state.language_mode == "simple" else "secondary",
-        width="stretch",
-        key="simple_mode_toggle",
-        on_click=set_language_mode,
-        args=("simple",),
-    ):
-        pass
-
-font_import = (
-    '@import url("https://fonts.googleapis.com/css2?family=Playfair+Display:wght@400;500;600;700&display=swap");'
-    if st.session_state.language_mode == "simple"
-    else '@import url("https://fonts.googleapis.com/css2?family=Poppins:wght@400;500;600;700&display=swap");'
-)
-font_family = (
-    '"Playfair Display", serif'
-    if st.session_state.language_mode == "simple"
-    else '"Poppins", sans-serif'
-)
-st.markdown(
-    f"""
-    <style>
-    {font_import}
-    [data-testid="stAppViewContainer"] *:not([data-testid="stIconMaterial"]):not([class*="material-icons"]):not([class*="material-symbols"]) {{
-        font-family: {font_family} !important;
-    }}
-    </style>
-    """,
-    unsafe_allow_html=True,
-)
-
-install_streamlit_text_simplifier()
+if IS_BROWSER_RUNTIME:
+    st.markdown(
+        """
+        <style>
+        [data-testid="stAppViewContainer"] *:not([data-testid="stIconMaterial"]):not([class*="material-icons"]):not([class*="material-symbols"]) {
+            font-family: sans-serif !important;
+        }
+        </style>
+        """,
+        unsafe_allow_html=True,
+    )
+else:
+    font_import = (
+        '@import url("https://fonts.googleapis.com/css2?family=Playfair+Display:wght@400;500;600;700&display=swap");'
+        if st.session_state.language_mode == "simple"
+        else '@import url("https://fonts.googleapis.com/css2?family=Poppins:wght@400;500;600;700&display=swap");'
+    )
+    font_family = (
+        '"Playfair Display", serif'
+        if st.session_state.language_mode == "simple"
+        else '"Poppins", sans-serif'
+    )
+    st.markdown(
+        f"""
+        <style>
+        {font_import}
+        [data-testid="stAppViewContainer"] *:not([data-testid="stIconMaterial"]):not([class*="material-icons"]):not([class*="material-symbols"]) {{
+            font-family: {font_family} !important;
+        }}
+        </style>
+        """,
+        unsafe_allow_html=True,
+    )
+    install_streamlit_text_simplifier()
 
 st.caption(
     "A case-centered research workflow connecting optional context, broad regional "
@@ -165,58 +191,76 @@ if st.session_state.language_mode == "simple":
         "Simple Mode uses Gemini to simplify public evidence and built-in text. "
         "Text matching user-entered values is left unchanged and is not sent."
     )
+if IS_BROWSER_RUNTIME:
+    st.caption(
+        "Voice transcription and field extraction run locally in your browser. "
+        "The models download once and are cached; the knowledge graph is bundled."
+    )
 service = KnowledgeGraphService()
 case_pipeline = CaseAnalysisService(service)
 
-intake_addon, review_addon, discovery_addon, graph_addon = st.columns(4, gap="small")
-with (
-    intake_addon,
-    st.popover(
-        "Case intake",
-        icon=":material/psychology:",
-        width="stretch",
-    ),
-):
-    render_photo_panel(case_pipeline)
-
-with (
-    review_addon,
-    st.popover(
-        "Case review",
-        icon=":material/clinical_notes:",
-        width="stretch",
-    ),
-):
-    render_case_review_status()
-
-with (
-    discovery_addon,
-    st.popover(
-        "AI discovery",
-        icon=":material/auto_awesome:",
-        width="stretch",
-    ),
-):
-    render_ai_discovery(service)
-
-with (
-    graph_addon,
-    st.popover(
-        "Evidence network",
-        icon=":material/hub:",
-        width="stretch",
-    ),
-):
-    render_knowledge_graph(service)
+if IS_BROWSER_RUNTIME:
+    intake_tab, review_tab, graph_tab = st.tabs(
+        ["Case intake", "Case review", "Evidence network"]
+    )
+    with intake_tab:
+        render_photo_panel(case_pipeline)
+    with review_tab:
+        render_case_review_status()
+    with graph_tab:
+        render_knowledge_graph(service)
+else:
+    addons = st.columns(4, gap="small")
+    intake_addon, review_addon, discovery_addon, graph_addon = addons
+    with (
+        intake_addon,
+        st.popover(
+            "Case intake",
+            icon=":material/psychology:",
+            width="stretch",
+        ),
+    ):
+        render_photo_panel(case_pipeline)
+    with (
+        review_addon,
+        st.popover(
+            "Case review",
+            icon=":material/clinical_notes:",
+            width="stretch",
+        ),
+    ):
+        render_case_review_status()
+    with (
+        discovery_addon,
+        st.popover(
+            "AI discovery",
+            icon=":material/auto_awesome:",
+            width="stretch",
+        ),
+    ):
+        render_ai_discovery(service)
+    with (
+        graph_addon,
+        st.popover(
+            "Evidence network",
+            icon=":material/hub:",
+            width="stretch",
+        ),
+    ):
+        render_knowledge_graph(service)
 
 with st.container(border=True):
     render_case_results()
 
 with st.container(border=True):
-    selected_region = st.session_state.get("case_region")
-    default_region = (
-        selected_region
-        if isinstance(selected_region, str) and selected_region != "Not specified"
-        else None
-    )
-    render_map_overlay(service, default_region=default_region)
+    if IS_BROWSER_RUNTIME:
+        st.info("Live regional API layers are not part of the static browser demo.")
+    else:
+        selected_region = st.session_state.get("case_region")
+        default_region = (
+            selected_region
+            if isinstance(selected_region, str)
+            and selected_region != "Not specified"
+            else None
+        )
+        render_map_overlay(service, default_region=default_region)

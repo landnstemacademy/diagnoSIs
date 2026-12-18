@@ -254,8 +254,8 @@ def render_manual_literature_evidence(service: KnowledgeGraphService) -> None:
             st.markdown(f"[Open publication record]({source_url})")
         abstract = plain_text(str(paper.get("abstractText") or ""))
         if abstract:
-            with st.expander("Abstract preview", expanded=False):
-                st.write(abstract[:1800])
+            st.markdown("**Abstract preview**")
+            st.write(abstract[:1800])
 
         st.caption(
             "Review the publication itself before entering a claim. Use a "

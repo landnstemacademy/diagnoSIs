@@ -1,12 +1,37 @@
 """Tests for local plain-language rendering."""
 
+import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock
 
+from google import genai
 from streamlit.testing.v1 import AppTest
 
 from utils import language
+
+
+def test_cache_data_uses_supported_options_without_scope() -> None:
+    script = """
+import sys
+import streamlit as st
+
+original_cache_data = st.cache_data
+options = {}
+def capture_cache_options(**kwargs):
+    options.update(kwargs)
+    return original_cache_data(**kwargs)
+
+st.cache_data = capture_cache_options
+import utils.language
+assert options == {"show_spinner": False, "max_entries": 4096}
+"""
+    subprocess.run(
+        [sys.executable, "-c", script],
+        cwd=Path(__file__).parents[1],
+        check=True,
+    )
 
 
 def test_generate_rewrite_uses_selected_gemini_model(monkeypatch: Any) -> None:
@@ -14,7 +39,7 @@ def test_generate_rewrite_uses_selected_gemini_model(monkeypatch: Any) -> None:
     response.text = "Simple text"
     client = MagicMock()
     client.models.generate_content.return_value = response
-    monkeypatch.setattr(language.genai, "Client", MagicMock(return_value=client))
+    monkeypatch.setattr(genai, "Client", MagicMock(return_value=client))
     monkeypatch.setattr(language, "get_gemini_api_key", lambda: "test-key")
 
     result = language._generate_rewrite("Complex text", "gemini-3.1-flash-lite")

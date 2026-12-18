@@ -16,6 +16,9 @@ def voice_capture(
     status_message: str,
     transcription_mode: str = "whistle",
     transcription_result_event_id: str | None = None,
+    extraction_request_id: str | None = None,
+    extraction_tool: Mapping[str, object] | None = None,
+    extraction_system: str | None = None,
     key: str | None = None,
 ) -> Mapping[str, object] | None:
     value = _COMPONENT(
@@ -23,6 +26,9 @@ def voice_capture(
         status_message=status_message,
         transcription_mode=transcription_mode,
         transcription_result_event_id=transcription_result_event_id,
+        extraction_request_id=extraction_request_id,
+        extraction_tool=extraction_tool,
+        extraction_system=extraction_system,
         default=None,
         height=132,
         key=key,

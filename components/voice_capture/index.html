@@ -184,6 +184,9 @@
       const transcriptBox = document.querySelector(".transcript-box");
       const toggleButton = document.getElementById("toggle");
       const status = document.getElementById("status");
+      const progressLabel = document.querySelector(
+        "#transcription-progress span:last-child",
+      );
       const defaultPlaceholder = input.placeholder;
       const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
       let recognition = null;
@@ -204,6 +207,9 @@
       let lastSentTranscript = "";
       let hasPendingEdits = false;
       let pendingTranscriptionEventId = null;
+      let lastExtractionRequestId = null;
+      let inferenceWorker = null;
+      let activeInference = null;
       let eventCounter = 0;
 
       const bridge = {
@@ -273,16 +279,102 @@
         toggleButton.title = "Start voice entry";
       }
 
-      function setTranscribing(active) {
+      function setProcessing(active, message = "") {
         transcriptBox.classList.toggle("is-transcribing", active);
         input.disabled = active;
         input.placeholder = active
-          ? "Transcribing with Whistle…"
+          ? "Running local AI…"
           : defaultPlaceholder;
         toggleButton.disabled = active;
-        status.textContent = active
-          ? "Transcribing with Cactus Whistle…"
-          : "";
+        status.textContent = active ? message || "Running local AI…" : "";
+        progressLabel.textContent = active
+          ? message || "Running local AI…"
+          : "Transcribing with Whistle…";
+      }
+
+      function getInferenceWorker() {
+        if (inferenceWorker) return inferenceWorker;
+        const workerUrl =
+          window.location.protocol === "about:"
+            ? new URL(
+                "components/voice_capture/cactus_worker.js",
+                document.baseURI,
+              )
+            : new URL("./cactus_worker.js", document.baseURI);
+        inferenceWorker = new Worker(
+          workerUrl,
+        );
+        inferenceWorker.addEventListener("message", (event) => {
+          const result = event.data || {};
+          if (result.type === "progress") {
+            setProcessing(true, result.message || "Loading local AI…");
+            return;
+          }
+          if (result.type === "transcription_complete") {
+            activeInference = null;
+            setProcessing(false);
+            input.value = result.transcript;
+            transcript = result.transcript;
+            lastSentTranscript = transcript;
+            hasPendingEdits = false;
+            pendingTranscriptionEventId = result.eventId;
+            status.textContent = "Transcript ready for review.";
+            bridge.value({
+              transcript,
+              kind: "complete",
+              eventId: result.eventId,
+            });
+            return;
+          }
+          if (result.type === "extraction_complete") {
+            activeInference = null;
+            setProcessing(false);
+            status.textContent = "Suggestions ready below. Review before applying.";
+            bridge.value({
+              kind: "extraction_complete",
+              eventId: result.requestId,
+              transcript: result.transcript,
+              extraction: result.extraction,
+            });
+            return;
+          }
+          if (result.type === "inference_error") {
+            activeInference = null;
+            if (result.operation === "transcribe") {
+              pendingTranscriptionEventId = null;
+            }
+            setProcessing(false);
+            status.textContent = result.message || "Local inference failed.";
+            bridge.value({
+              kind:
+                result.operation === "transcribe"
+                  ? "transcription_error"
+                  : "extraction_error",
+              eventId: result.eventId || result.requestId || newEventId(),
+              message: result.message || "Local inference failed.",
+            });
+          }
+        });
+        inferenceWorker.addEventListener("error", (event) => {
+          const failedInference = activeInference;
+          activeInference = null;
+          inferenceWorker = null;
+          if (failedInference?.operation === "transcribe") {
+            pendingTranscriptionEventId = null;
+          }
+          setProcessing(false);
+          const message = `Local inference worker failed: ${event.message || "unknown error"}`;
+          status.textContent = message;
+          bridge.value({
+            kind:
+              failedInference?.operation === "extract"
+                ? "extraction_error"
+                : "transcription_error",
+            eventId: failedInference?.requestId || newEventId(),
+            message,
+          });
+        });
+        return inferenceWorker;
       }
 
       function stopAudioCapture() {
@@ -316,7 +408,7 @@
           offset += chunk.length;
         }
         const outputLength = Math.floor((source.length * 16000) / sourceRate);
-        const output = new Int16Array(outputLength);
+        const output = new Float32Array(outputLength);
         for (let index = 0; index < outputLength; index += 1) {
           const sourceStart = Math.floor((index * sourceRate) / 16000);
           const sourceEnd = Math.min(
@@ -328,41 +420,9 @@
             sum += source[cursor];
           }
           const sample = sum / Math.max(1, sourceEnd - sourceStart);
-          output[index] = Math.max(-1, Math.min(1, sample)) * 0x7fff;
+          output[index] = Math.max(-1, Math.min(1, sample));
         }
         return output;
-      }
-
-      function encodeWav(samples) {
-        const buffer = new ArrayBuffer(44 + samples.length * 2);
-        const view = new DataView(buffer);
-        const writeText = (offset, value) => {
-          for (let index = 0; index < value.length; index += 1) {
-            view.setUint8(offset + index, value.charCodeAt(index));
-          }
-        };
-        writeText(0, "RIFF");
-        view.setUint32(4, 36 + samples.length * 2, true);
-        writeText(8, "WAVE");
-        writeText(12, "fmt ");
-        view.setUint32(16, 16, true);
-        view.setUint16(20, 1, true);
-        view.setUint16(22, 1, true);
-        view.setUint32(24, 16000, true);
-        view.setUint32(28, 32000, true);
-        view.setUint16(32, 2, true);
-        view.setUint16(34, 16, true);
-        writeText(36, "data");
-        view.setUint32(40, samples.length * 2, true);
-        for (let index = 0; index < samples.length; index += 1) {
-          view.setInt16(44 + index * 2, samples[index], true);
-        }
-        const bytes = new Uint8Array(buffer);
-        let binary = "";
-        for (let index = 0; index < bytes.length; index += 8192) {
-          binary += String.fromCharCode(...bytes.subarray(index, index + 8192));
-        }
-        return btoa(binary);
       }
 
       function emitAudio() {
@@ -376,24 +436,29 @@
         contextToClose.close();
         stopControls();
         pendingTranscriptionEventId = newEventId();
-        setTranscribing(true);
+        setProcessing(true, "Preparing local Whistle transcription…");
         const samples = resampleTo16k(chunks, sourceRate);
         if (!samples.length) {
           pendingTranscriptionEventId = null;
-          setTranscribing(false);
+          setProcessing(false);
           status.textContent = "No audio was captured. Tap the mic to try again.";
           return;
         }
         const eventId = pendingTranscriptionEventId;
-        window.requestAnimationFrame(() => {
-          window.setTimeout(() => {
-            bridge.value({
-              kind: "audio",
-              audioBase64: encodeWav(samples),
-              eventId,
-            });
-          }, 0);
-        });
+        activeInference = { operation: "transcribe", requestId: eventId };
+        try {
+          getInferenceWorker().postMessage(
+            { type: "transcribe", eventId, samplesBuffer: samples.buffer },
+            [samples.buffer],
+          );
+        } catch (error) {
+          pendingTranscriptionEventId = null;
+          activeInference = null;
+          setProcessing(false);
+          const message = `Could not start local transcription: ${error.message}`;
+          status.textContent = message;
+          bridge.value({ kind: "transcription_error", message, eventId });
+        }
       }
 
       async function startWhistleCapture() {
@@ -494,7 +559,7 @@
           speechError = `Browser speech recognition failed: ${event.error}.`;
         };
         recognition.onend = () => {
-          setTranscribing(false);
+          setProcessing(false);
           stopControls();
           input.value = transcript.trim();
           status.textContent = speechError || "Browser transcript ready for review.";
@@ -545,7 +610,7 @@
         if (recordingMode === "browser" && recognition) {
           toggleButton.disabled = true;
           status.textContent = "Finishing browser transcript…";
-          setTranscribing(true);
+          setProcessing(true, "Finishing browser transcript…");
           recognition.stop();
           return;
         }
@@ -588,7 +653,7 @@
           input.value = nextTranscript;
           lastSentTranscript = nextTranscript;
           hasPendingEdits = false;
-          setTranscribing(false);
+          setProcessing(false);
         } else if (
           !pendingTranscriptionEventId &&
           !recordingMode &&
@@ -601,6 +666,35 @@
         if (input.value === nextTranscript) hasPendingEdits = false;
         if (!recordingMode && typeof args.status_message === "string") {
           status.textContent = args.status_message;
+        }
+        const requestId = args.extraction_request_id;
+        if (
+          typeof requestId === "string" &&
+          requestId &&
+          requestId !== lastExtractionRequestId
+        ) {
+          lastExtractionRequestId = requestId;
+          activeInference = { operation: "extract", requestId };
+          setProcessing(true, "Preparing local Needle extraction…");
+          try {
+            getInferenceWorker().postMessage({
+              type: "extract",
+              requestId,
+              transcript: input.value,
+              tool: args.extraction_tool,
+              system: args.extraction_system,
+            });
+          } catch (error) {
+            activeInference = null;
+            setProcessing(false);
+            const message = `Could not start local extraction: ${error.message}`;
+            status.textContent = message;
+            bridge.value({
+              kind: "extraction_error",
+              eventId: requestId,
+              message,
+            });
+          }
         }
       });
 

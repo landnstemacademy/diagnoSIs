@@ -253,12 +253,12 @@ def _show_edge(edge: GraphEdge, nodes: tuple[GraphNode, ...]) -> None:
     if record.review_notes:
         st.caption(plain_text(record.review_notes))
 
-    with st.expander("Fetched entity data", expanded=False):
-        node_map = {node.id: node for node in nodes}
-        st.markdown(f"**{edge.source.name}**")
-        _show_node_fetch(node_map[edge.source.id])
-        st.markdown(f"**{edge.target.name}**")
-        _show_node_fetch(node_map[edge.target.id])
+    st.markdown("**Fetched entity data**")
+    node_map = {node.id: node for node in nodes}
+    st.markdown(f"**{edge.source.name}**")
+    _show_node_fetch(node_map[edge.source.id])
+    st.markdown(f"**{edge.target.name}**")
+    _show_node_fetch(node_map[edge.target.id])
 
 
 def render_knowledge_graph(service: KnowledgeGraphService) -> None:

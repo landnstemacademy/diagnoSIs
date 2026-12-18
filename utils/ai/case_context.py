@@ -274,6 +274,11 @@ def _extraction_schema() -> dict[str, Any]:
     }
 
 
+def browser_extraction_config() -> dict[str, object]:
+    """Return the constrained Needle tool and system prompt for browser inference."""
+    return {"tool": _extraction_schema(), "system": _SYSTEM_PROMPT}
+
+
 def _optional_string(
     values: dict[str, Any], key: str, *, max_length: int = 500
 ) -> str | None:
@@ -651,6 +656,16 @@ def _validate_draft(values: object, transcript: str) -> CaseContextDraft:
     return draft
 
 
+def validate_case_context(values: object, transcript: str) -> CaseContextDraft:
+    """Validate structured extraction results against the transcript."""
+    clean_transcript = transcript.strip()
+    if not clean_transcript:
+        raise ValueError("Enter or record a transcript before extracting fields.")
+    if len(clean_transcript) > 10_000:
+        raise ValueError("Transcript is too long to extract case details.")
+    return _validate_draft(values, clean_transcript)
+
+
 def extract_case_context(transcript: str) -> CaseContextDraft:
     """Extract only explicitly stated case fields using local Needle inference."""
     clean_transcript = transcript.strip()
@@ -674,4 +689,4 @@ def extract_case_context(transcript: str) -> CaseContextDraft:
             "Needle could not validate the extracted details. Edit the transcript "
             "and try again."
         ) from error
-    return _validate_draft(extracted, clean_transcript)
+    return validate_case_context(extracted, clean_transcript)
