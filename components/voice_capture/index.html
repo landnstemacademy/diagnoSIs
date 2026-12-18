@@ -1,0 +1,610 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <style>
+      :root {
+        color-scheme: light dark;
+        font-family: sans-serif;
+      }
+
+      body {
+        margin: 0;
+        padding: 0;
+        background: transparent;
+      }
+
+      .transcript-box {
+        position: relative;
+        width: 100%;
+      }
+
+      textarea {
+        box-sizing: border-box;
+        display: block;
+        width: 100%;
+        min-height: 7.5rem;
+        max-height: 24rem;
+        resize: vertical;
+        border: 1px solid #cbd2d9;
+        border-radius: 0.5rem;
+        padding: 0.65rem 3.2rem 0.65rem 0.75rem;
+        color: inherit;
+        background: transparent;
+        font: inherit;
+        font-size: 1rem;
+        line-height: 1.4;
+      }
+
+      textarea:focus {
+        border-color: #0b7132;
+        outline: 2px solid #0b7132;
+        outline-offset: -2px;
+      }
+
+      .transcript-box.is-transcribing textarea {
+        padding-bottom: 3rem;
+      }
+
+      textarea::placeholder {
+        color: #707782;
+        opacity: 1;
+      }
+
+      button {
+        position: absolute;
+        right: 0.45rem;
+        bottom: 0.45rem;
+        display: grid;
+        width: 2.35rem;
+        height: 2.35rem;
+        place-items: center;
+        border: 0;
+        border-radius: 50%;
+        padding: 0.5rem;
+        color: white;
+        background: #0b7132;
+        cursor: pointer;
+      }
+
+      button:hover:not(:disabled) {
+        background: #075f29;
+      }
+
+      button:focus-visible {
+        outline: 3px solid #69b4ff;
+        outline-offset: 2px;
+      }
+
+      button[aria-pressed="true"] {
+        background: #b42318;
+      }
+
+      button:disabled {
+        cursor: wait;
+        opacity: 0.75;
+      }
+
+      button svg {
+        width: 1.4rem;
+        height: 1.4rem;
+        fill: currentColor;
+      }
+
+      #transcription-progress {
+        position: absolute;
+        bottom: 1.1rem;
+        left: 0.8rem;
+        display: none;
+        align-items: center;
+        gap: 0.45rem;
+        color: #0b7132;
+        font-size: 0.85rem;
+        line-height: 1;
+        pointer-events: none;
+      }
+
+      .transcript-box.is-transcribing #transcription-progress {
+        display: flex;
+      }
+
+      .progress-spinner {
+        display: inline-block;
+        flex: 0 0 0.95rem;
+        box-sizing: border-box;
+        width: 0.95rem;
+        height: 0.95rem;
+        border: 2px solid currentColor;
+        border-top-color: transparent;
+        border-radius: 50%;
+        animation: spin 0.8s linear infinite;
+      }
+
+      @keyframes spin {
+        to {
+          transform: rotate(360deg);
+        }
+      }
+
+      #stop-icon {
+        display: none;
+      }
+
+      button[aria-pressed="true"] #mic-icon {
+        display: none;
+      }
+
+      button[aria-pressed="true"] #stop-icon {
+        display: block;
+      }
+
+      #status {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        overflow: hidden;
+        clip: rect(0, 0, 0, 0);
+        white-space: nowrap;
+        clip-path: inset(50%);
+      }
+    </style>
+  </head>
+  <body>
+    <div class="transcript-box">
+      <textarea
+        id="transcript"
+        aria-label="Case context transcript"
+        placeholder="Describe symptoms, body area, location, onset, or exposures…"
+      ></textarea>
+      <div id="transcription-progress" aria-hidden="true">
+        <span class="progress-spinner"></span>
+        <span>Transcribing with Whistle…</span>
+      </div>
+      <button
+        id="toggle"
+        type="button"
+        aria-label="Start voice entry"
+        title="Start voice entry"
+        aria-pressed="false"
+      >
+        <svg id="mic-icon" viewBox="0 0 24 24" aria-hidden="true">
+          <path
+            d="M12 14a3 3 0 0 0 3-3V5a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3zm5.3-3a5.3 5.3 0 0 1-10.6 0H5a7 7 0 0 0 6 6.93V21h2v-3.07A7 7 0 0 0 19 11z"
+          />
+        </svg>
+        <svg id="stop-icon" viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M6 6h12v12H6z" />
+        </svg>
+      </button>
+    </div>
+    <span id="status" role="status" aria-live="polite"></span>
+    <script>
+      const input = document.getElementById("transcript");
+      const transcriptBox = document.querySelector(".transcript-box");
+      const toggleButton = document.getElementById("toggle");
+      const status = document.getElementById("status");
+      const defaultPlaceholder = input.placeholder;
+      const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+      let recognition = null;
+      let stream = null;
+      let audioContext = null;
+      let audioSource = null;
+      let processor = null;
+      let mutedOutput = null;
+      let audioChunks = [];
+      let recordedSamples = 0;
+      let recordingTimer = null;
+      let recordingMode = null;
+      let startingCapture = false;
+      let transcriptionMode = "whistle";
+      let transcript = "";
+      let speechError = null;
+      let inputTimer = null;
+      let lastSentTranscript = "";
+      let hasPendingEdits = false;
+      let pendingTranscriptionEventId = null;
+      let eventCounter = 0;
+
+      const bridge = {
+        ready() {
+          window.parent.postMessage(
+            {
+              isStreamlitMessage: true,
+              type: "streamlit:componentReady",
+              apiVersion: 1,
+            },
+            "*",
+          );
+        },
+        value(value) {
+          window.parent.postMessage(
+            {
+              isStreamlitMessage: true,
+              type: "streamlit:setComponentValue",
+              value,
+              dataType: "json",
+            },
+            "*",
+          );
+        },
+        height(height) {
+          window.parent.postMessage(
+            {
+              isStreamlitMessage: true,
+              type: "streamlit:setFrameHeight",
+              height,
+            },
+            "*",
+          );
+        },
+      };
+
+      const resizeObserver = new ResizeObserver(() => {
+        bridge.height(Math.ceil(transcriptBox.getBoundingClientRect().height + 8));
+      });
+      resizeObserver.observe(input);
+
+      function newEventId() {
+        eventCounter += 1;
+        return `${Date.now()}-${eventCounter}`;
+      }
+
+      function sendTranscript(kind) {
+        transcript = input.value;
+        if (transcript === lastSentTranscript && kind === "draft") return;
+        lastSentTranscript = transcript;
+        hasPendingEdits = false;
+        bridge.value({
+          transcript,
+          kind,
+          eventId: kind === "complete" ? newEventId() : null,
+        });
+      }
+
+      function stopControls() {
+        recordingMode = null;
+        startingCapture = false;
+        window.clearTimeout(recordingTimer);
+        toggleButton.disabled = false;
+        input.disabled = false;
+        toggleButton.setAttribute("aria-pressed", "false");
+        toggleButton.setAttribute("aria-label", "Start voice entry");
+        toggleButton.title = "Start voice entry";
+      }
+
+      function setTranscribing(active) {
+        transcriptBox.classList.toggle("is-transcribing", active);
+        input.disabled = active;
+        input.placeholder = active
+          ? "Transcribing with Whistle…"
+          : defaultPlaceholder;
+        toggleButton.disabled = active;
+        status.textContent = active
+          ? "Transcribing with Cactus Whistle…"
+          : "";
+      }
+
+      function stopAudioCapture() {
+        window.clearTimeout(recordingTimer);
+        if (processor) {
+          processor.disconnect();
+          processor.onaudioprocess = null;
+          processor = null;
+        }
+        if (audioSource) {
+          audioSource.disconnect();
+          audioSource = null;
+        }
+        if (mutedOutput) {
+          mutedOutput.disconnect();
+          mutedOutput = null;
+        }
+        if (stream) {
+          stream.getTracks().forEach((track) => track.stop());
+          stream = null;
+        }
+      }
+
+      function resampleTo16k(chunks, sourceRate) {
+        const source = new Float32Array(
+          chunks.reduce((total, chunk) => total + chunk.length, 0),
+        );
+        let offset = 0;
+        for (const chunk of chunks) {
+          source.set(chunk, offset);
+          offset += chunk.length;
+        }
+        const outputLength = Math.floor((source.length * 16000) / sourceRate);
+        const output = new Int16Array(outputLength);
+        for (let index = 0; index < outputLength; index += 1) {
+          const sourceStart = Math.floor((index * sourceRate) / 16000);
+          const sourceEnd = Math.min(
+            source.length,
+            Math.floor(((index + 1) * sourceRate) / 16000),
+          );
+          let sum = 0;
+          for (let cursor = sourceStart; cursor < sourceEnd; cursor += 1) {
+            sum += source[cursor];
+          }
+          const sample = sum / Math.max(1, sourceEnd - sourceStart);
+          output[index] = Math.max(-1, Math.min(1, sample)) * 0x7fff;
+        }
+        return output;
+      }
+
+      function encodeWav(samples) {
+        const buffer = new ArrayBuffer(44 + samples.length * 2);
+        const view = new DataView(buffer);
+        const writeText = (offset, value) => {
+          for (let index = 0; index < value.length; index += 1) {
+            view.setUint8(offset + index, value.charCodeAt(index));
+          }
+        };
+        writeText(0, "RIFF");
+        view.setUint32(4, 36 + samples.length * 2, true);
+        writeText(8, "WAVE");
+        writeText(12, "fmt ");
+        view.setUint32(16, 16, true);
+        view.setUint16(20, 1, true);
+        view.setUint16(22, 1, true);
+        view.setUint32(24, 16000, true);
+        view.setUint32(28, 32000, true);
+        view.setUint16(32, 2, true);
+        view.setUint16(34, 16, true);
+        writeText(36, "data");
+        view.setUint32(40, samples.length * 2, true);
+        for (let index = 0; index < samples.length; index += 1) {
+          view.setInt16(44 + index * 2, samples[index], true);
+        }
+        const bytes = new Uint8Array(buffer);
+        let binary = "";
+        for (let index = 0; index < bytes.length; index += 8192) {
+          binary += String.fromCharCode(...bytes.subarray(index, index + 8192));
+        }
+        return btoa(binary);
+      }
+
+      function emitAudio() {
+        if (!audioContext) return;
+        const sourceRate = audioContext.sampleRate;
+        const chunks = audioChunks;
+        stopAudioCapture();
+        audioChunks = [];
+        const contextToClose = audioContext;
+        audioContext = null;
+        contextToClose.close();
+        stopControls();
+        pendingTranscriptionEventId = newEventId();
+        setTranscribing(true);
+        const samples = resampleTo16k(chunks, sourceRate);
+        if (!samples.length) {
+          pendingTranscriptionEventId = null;
+          setTranscribing(false);
+          status.textContent = "No audio was captured. Tap the mic to try again.";
+          return;
+        }
+        const eventId = pendingTranscriptionEventId;
+        window.requestAnimationFrame(() => {
+          window.setTimeout(() => {
+            bridge.value({
+              kind: "audio",
+              audioBase64: encodeWav(samples),
+              eventId,
+            });
+          }, 0);
+        });
+      }
+
+      async function startWhistleCapture() {
+        startingCapture = true;
+        toggleButton.disabled = true;
+        status.textContent = "Starting microphone…";
+        if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+          stopControls();
+          status.textContent =
+            "Microphone capture is unavailable. Use the disclosed browser speech fallback or type a transcript.";
+          bridge.value({
+            kind: "capture_error",
+            message: "Microphone capture is unavailable in this browser.",
+            eventId: newEventId(),
+          });
+          return;
+        }
+        try {
+          stream = await navigator.mediaDevices.getUserMedia({
+            audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true },
+          });
+          audioContext = new AudioContext();
+          audioSource = audioContext.createMediaStreamSource(stream);
+          processor = audioContext.createScriptProcessor(4096, 1, 1);
+          mutedOutput = audioContext.createGain();
+          mutedOutput.gain.value = 0;
+          audioChunks = [];
+          recordedSamples = 0;
+          processor.onaudioprocess = (event) => {
+            const channel = event.inputBuffer.getChannelData(0);
+            const sampleLimit = audioContext.sampleRate * 60;
+            const remaining = sampleLimit - recordedSamples;
+            if (remaining <= 0) return;
+            const captured = new Float32Array(channel.subarray(0, remaining));
+            audioChunks.push(captured);
+            recordedSamples += captured.length;
+            if (recordedSamples >= sampleLimit) {
+              window.setTimeout(emitAudio, 0);
+            }
+          };
+          audioSource.connect(processor);
+          processor.connect(mutedOutput);
+          mutedOutput.connect(audioContext.destination);
+          recordingMode = "whistle";
+          startingCapture = false;
+          toggleButton.disabled = false;
+          input.disabled = true;
+          toggleButton.setAttribute("aria-pressed", "true");
+          toggleButton.setAttribute("aria-label", "Stop recording");
+          toggleButton.title = "Stop recording";
+          status.textContent = "Recording… Tap the mic again to transcribe.";
+          recordingTimer = window.setTimeout(emitAudio, 60_000);
+        } catch (error) {
+          stopAudioCapture();
+          if (audioContext) {
+            await audioContext.close();
+            audioContext = null;
+          }
+          stopControls();
+          const message = `Could not access the microphone: ${error.message}`;
+          status.textContent = message;
+          bridge.value({ kind: "capture_error", message, eventId: newEventId() });
+        }
+      }
+
+      function startBrowserFallback() {
+        if (!Recognition) {
+          status.textContent =
+            "Browser speech recognition is unavailable. Type the transcript instead.";
+          bridge.value({
+            kind: "browser_error",
+            message: "Browser speech recognition is unavailable in this browser.",
+            eventId: newEventId(),
+          });
+          return;
+        }
+        recognition = new Recognition();
+        recognition.lang = navigator.language || "en-US";
+        recognition.continuous = true;
+        recognition.interimResults = true;
+        recordingMode = "browser";
+        toggleButton.disabled = false;
+        input.disabled = true;
+        toggleButton.setAttribute("aria-pressed", "true");
+        toggleButton.setAttribute("aria-label", "Stop recording");
+        toggleButton.title = "Stop recording";
+        status.textContent = "Listening with browser speech recognition…";
+        recognition.onresult = (event) => {
+          let interim = "";
+          for (let index = event.resultIndex; index < event.results.length; index += 1) {
+            const result = event.results[index];
+            if (result.isFinal) transcript += `${result[0].transcript} `;
+            else interim += result[0].transcript;
+          }
+          input.value = `${transcript}${interim}`.trim();
+        };
+        recognition.onerror = (event) => {
+          speechError = `Browser speech recognition failed: ${event.error}.`;
+        };
+        recognition.onend = () => {
+          setTranscribing(false);
+          stopControls();
+          input.value = transcript.trim();
+          status.textContent = speechError || "Browser transcript ready for review.";
+          if (input.value) {
+            bridge.value({
+              transcript: input.value,
+              kind: "complete",
+              eventId: newEventId(),
+            });
+          } else if (speechError) {
+            bridge.value({
+              kind: "browser_error",
+              message: speechError,
+              eventId: newEventId(),
+            });
+          }
+        };
+        try {
+          recognition.start();
+          recordingTimer = window.setTimeout(() => {
+            if (recordingMode === "browser") {
+              status.textContent = "Recording limit reached. Finishing transcript…";
+              recognition.stop();
+            }
+          }, 60_000);
+        } catch (error) {
+          stopControls();
+          const message = `Could not start browser speech recognition: ${error.message}`;
+          status.textContent = message;
+          bridge.value({ kind: "browser_error", message, eventId: newEventId() });
+        }
+      }
+
+      input.addEventListener("input", () => {
+        hasPendingEdits = true;
+        window.clearTimeout(inputTimer);
+        inputTimer = window.setTimeout(() => sendTranscript("draft"), 250);
+      });
+
+      toggleButton.addEventListener("click", () => {
+        if (startingCapture) return;
+        if (recordingMode === "whistle") {
+          toggleButton.disabled = true;
+          status.textContent = "Preparing audio for local transcription…";
+          emitAudio();
+          return;
+        }
+        if (recordingMode === "browser" && recognition) {
+          toggleButton.disabled = true;
+          status.textContent = "Finishing browser transcript…";
+          setTranscribing(true);
+          recognition.stop();
+          return;
+        }
+
+        transcript = "";
+        input.value = "";
+        hasPendingEdits = false;
+        lastSentTranscript = "";
+        speechError = null;
+        if (transcriptionMode === "browser") startBrowserFallback();
+        else void startWhistleCapture();
+      });
+
+      window.addEventListener("message", (event) => {
+        const data = event.data || {};
+        if (data.type !== "streamlit:render") return;
+        const args = data.args || {};
+        transcriptionMode =
+          args.transcription_mode === "browser" ? "browser" : "whistle";
+        const theme = data.theme || {};
+        if (theme.textColor) {
+          input.style.color = theme.textColor;
+        }
+        if (theme.backgroundColor) {
+          input.style.backgroundColor = theme.backgroundColor;
+        }
+        if (theme.secondaryBackgroundColor) {
+          document.documentElement.style.setProperty(
+            "--border-color",
+            theme.secondaryBackgroundColor,
+          );
+        }
+        const nextTranscript =
+          typeof args.transcript === "string" ? args.transcript : "";
+        const matchingTranscriptionResult =
+          pendingTranscriptionEventId &&
+          args.transcription_result_event_id === pendingTranscriptionEventId;
+        if (matchingTranscriptionResult) {
+          pendingTranscriptionEventId = null;
+          input.value = nextTranscript;
+          lastSentTranscript = nextTranscript;
+          hasPendingEdits = false;
+          setTranscribing(false);
+        } else if (
+          !pendingTranscriptionEventId &&
+          !recordingMode &&
+          !hasPendingEdits &&
+          input.value !== nextTranscript
+        ) {
+          input.value = nextTranscript;
+          lastSentTranscript = nextTranscript;
+        }
+        if (input.value === nextTranscript) hasPendingEdits = false;
+        if (!recordingMode && typeof args.status_message === "string") {
+          status.textContent = args.status_message;
+        }
+      });
+
+      bridge.ready();
+    </script>
+  </body>
+</html>

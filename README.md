@@ -35,6 +35,24 @@ runs the skin-photo model when available and retrieves related knowledge-graph,
 Europe PMC, EPA TRI, and NWS records. The integrated case-evidence review appears
 above the map; the evidence network remains available for source inspection.
 
+The resizable transcript field above **Case context** has a microphone button in
+its bottom-right corner. By default, speech is transcribed on the app server
+using Cactus Compute's Whistle model, then Cactus Needle 3 extracts structured
+case details. Audio is sent to the server for transcription and the temporary
+recording is deleted immediately afterward; on a remote deployment, inference
+runs on that server, not on your device. Recordings are limited to 60 seconds.
+If Whistle fails, you can explicitly select browser speech for your next
+recording. Browser speech support varies and may send audio to the browser
+provider for processing; it is never selected automatically. The transcript
+stays editable, and suggestions require review before filling empty fields;
+values already entered are always kept. If extraction misses a field, edit the
+transcript and select **Extract fields** to try again. First use downloads and
+caches the runtime and model files. If speech capture is unavailable, enter or
+paste a transcript instead. Do not speak identifying information. The app
+disables Cactus's anonymous usage telemetry by default unless
+`CACTUS_TELEMETRY` is configured. Mirage is Cactus's vision model and is not
+used for voice transcription.
+
 When the image model is unavailable, **Manual condition (test only)** lets you
 choose a supported class and exercise its related evidence and map flow without a
 photo. This simulates a selected condition; it does not run or evaluate the image
@@ -67,8 +85,11 @@ and symptom/exposure search terms to Europe PMC. Photo bytes are processed by th
 app and are not included in the graph or evidence exports; clinician-entered
 findings are not sent to those APIs. Do not enter identifying information. Regional
 records do not establish personal exposure, and the entered onset date does not
-filter the current sources. EPA TRI reports are facility data, not ambient
-concentrations; an ambient-air monitor/AQS feed is not configured.
+filter the current sources. The transcript is processed by Needle on the app
+server. Audio is sent to the app server for Whistle transcription; if explicitly
+selected after a Whistle failure, browser speech may send a new recording to the
+browser provider. EPA TRI reports are facility data, not ambient concentrations;
+an ambient-air monitor/AQS feed is not configured.
 
 The bundled skin-condition evidence now connects classifier-supported conditions
 to cited causes, transmission routes, risk contexts, and visible findings. These

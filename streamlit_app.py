@@ -29,6 +29,28 @@ st.markdown(
         padding-top: 1.25rem;
         padding-bottom: 2rem;
     }
+    .st-key-case_voice_capture {
+        margin: 0;
+        padding: 0 !important;
+        border: 0 !important;
+        border-radius: 0 !important;
+        background: transparent !important;
+        box-shadow: none !important;
+    }
+    .st-key-case_voice_capture iframe,
+    iframe[title="case_voice_capture"] {
+        display: block;
+        border: 0 !important;
+        background: transparent !important;
+        box-shadow: none !important;
+    }
+    div[data-testid="stVerticalBlockBorderWrapper"]:has(.st-key-case_voice_capture) {
+        padding: 0 !important;
+        border: 0 !important;
+        border-radius: 0 !important;
+        background: transparent !important;
+        box-shadow: none !important;
+    }
     div[data-testid="stVerticalBlockBorderWrapper"] {
         border: 1px solid #dfe6ee;
         border-radius: 14px;
@@ -92,9 +114,7 @@ with mode_column, st.container(key="mode_selector"):
     expert_column, simple_column = st.columns(2, gap="small")
     if expert_column.button(
         "Expert Mode",
-        type="primary"
-        if st.session_state.language_mode == "expert"
-        else "secondary",
+        type="primary" if st.session_state.language_mode == "expert" else "secondary",
         width="stretch",
         key="expert_mode_toggle",
         on_click=set_language_mode,
@@ -103,9 +123,7 @@ with mode_column, st.container(key="mode_selector"):
         pass
     if simple_column.button(
         "Simple Mode",
-        type="primary"
-        if st.session_state.language_mode == "simple"
-        else "secondary",
+        type="primary" if st.session_state.language_mode == "simple" else "secondary",
         width="stretch",
         key="simple_mode_toggle",
         on_click=set_language_mode,

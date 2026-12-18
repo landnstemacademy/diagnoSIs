@@ -5,6 +5,7 @@ description = "Add your description here"
 readme = "README.md"
 requires-python = ">=3.14"
 dependencies = [
+    "cactus-compute>=4.3.1",
     "duckduckgo-search>=8.1.1",
     "google-genai>=3.6.1",
     "networkx>=3.7",
