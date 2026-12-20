@@ -1,5 +1,7 @@
+import io
 from pathlib import Path
 
+from PIL import Image
 from streamlit.testing.v1 import AppTest
 
 from components.photo_panel import (
@@ -250,6 +252,57 @@ def test_regional_weather_records_link_to_broad_environmental_factors_only() -> 
     assert items[1].environmental_factor_ids == ()
 
 
+def test_browser_photo_suggestions_render_before_case_analysis(monkeypatch) -> None:
+    monkeypatch.setattr(
+        "components.photo_panel.is_browser_runtime",
+        lambda: True,
+    )
+    monkeypatch.setattr(
+        "components.photo_panel.model_status",
+        lambda: (True, None),
+    )
+
+    def classify(_image_base64, request_id, *, key):
+        assert key == "browser_photo_classifier"
+        return {
+            "kind": "classification",
+            "requestId": request_id,
+            "scores": [0.02, 0.01, 0.03, 0.04, 0.10, 0.02, 0.73, 0.05],
+        }
+
+    monkeypatch.setattr(
+        "components.photo_panel.classify_image_in_browser",
+        classify,
+    )
+    app = AppTest.from_string(
+        "import streamlit as st\n"
+        "from types import SimpleNamespace\n"
+        "from components.photo_panel import render_photo_panel\n"
+        "class Service:\n"
+        "    def analyze(self, *args, **kwargs):\n"
+        "        st.session_state['include_live_sources'] = kwargs['include_live_sources']\n"
+        "        return SimpleNamespace(photo_result=None)\n"
+        "render_photo_panel(Service())\n"
+    ).run()
+    photo = io.BytesIO()
+    Image.new("RGB", (16, 16), color="blue").save(photo, format="PNG")
+
+    next(widget for widget in app.file_uploader).set_value(
+        ("photo.png", photo.getvalue(), "image/png")
+    ).run()
+
+    assert not app.exception
+    assert any("Tinea / ringworm (fungal)" in item.value for item in app.markdown)
+    assert any("not probabilities" in item.value for item in app.caption)
+    analyze_button = next(button for button in app.button if button.label == "Analyze case")
+    assert not analyze_button.disabled
+
+    analyze_button.click().run()
+
+    assert not app.exception
+    assert app.session_state["include_live_sources"] is False
+
+
 def test_context_only_analysis_without_photo_sets_graph_focus(monkeypatch) -> None:
     symptom = "Erythema (redness)"
 
@@ -260,11 +313,13 @@ def test_context_only_analysis_without_photo_sets_graph_focus(monkeypatch) -> No
         *,
         manual_test_condition: str | None = None,
         precomputed_photo_result: ClassificationResult | None = None,
+        include_live_sources: bool = True,
     ) -> CaseAnalysisResult:
         assert context.symptoms == (symptom,)
         assert image_bytes is None
         assert manual_test_condition is None
         assert precomputed_photo_result is None
+        assert include_live_sources
         return CaseAnalysisResult(
             photo_result=None,
             graph_matches=(),
@@ -302,10 +357,12 @@ def test_manual_condition_selection_runs_downstream_test_flow(monkeypatch) -> No
         *,
         manual_test_condition: str | None = None,
         precomputed_photo_result: ClassificationResult | None = None,
+        include_live_sources: bool = True,
     ) -> CaseAnalysisResult:
         assert image_bytes is None
         assert manual_test_condition == condition
         assert precomputed_photo_result is None
+        assert include_live_sources
         return CaseAnalysisResult(
             photo_result=ClassificationResult(
                 status=FetchStatus.OK,

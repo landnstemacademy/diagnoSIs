@@ -477,6 +477,33 @@ def _render_confidence_bar(label: str, confidence: float | None) -> None:
     st.progress(score)
 
 
+def _render_photo_suggestions(photo: ClassificationResult) -> None:
+    if photo.status is not FetchStatus.OK:
+        st.info(photo.message or "Image suggestions are unavailable.")
+        return
+    if photo.low_confidence:
+        st.warning(
+            "The image model is uncertain. It may show an unsupported "
+            "condition or an unclear photo."
+        )
+    for rank, suggestion in enumerate(photo.suggestions, start=1):
+        if suggestion.is_uncertain:
+            st.markdown(f"**{rank}. {UNCERTAIN_LABEL}**")
+            st.caption("Not scored by the model.")
+            continue
+        _render_confidence_bar(
+            f"{rank}. {suggestion.condition}",
+            suggestion.confidence,
+        )
+    st.caption(
+        f"Model: {photo.model_version or 'not recorded'}. Model scores are "
+        "not probabilities that a condition is present. The model supports "
+        "only a small set of skin-infection classes. Photo metadata is "
+        "stripped before analysis; photo bytes are not included in graph "
+        "evidence or exports."
+    )
+
+
 def _regional_context_items(
     sources: tuple[SourceResult, ...], region: str | None
 ) -> tuple[RegionalContextItem, ...]:
@@ -842,6 +869,9 @@ def render_photo_panel(service: CaseAnalysisService) -> None:
 
     if browser_inference_pending:
         st.info("Waiting for the in-browser photo model to finish.")
+    elif browser_photo_result is not None:
+        st.markdown("#### Skin-photo suggestions")
+        _render_photo_suggestions(browser_photo_result)
 
     if st.button(
         "Analyze case",
@@ -872,6 +902,7 @@ def render_photo_panel(service: CaseAnalysisService) -> None:
                     image_bytes,
                     manual_test_condition=manual_test_condition,
                     precomputed_photo_result=browser_photo_result,
+                    include_live_sources=not is_browser_runtime(),
                 )
             st.session_state[_RESULT_KEY] = {
                 "signature": signature,
@@ -1921,27 +1952,7 @@ def render_case_results() -> None:
         elif photo.status is not FetchStatus.OK:
             st.info(photo.message or "Image suggestions are unavailable.")
         else:
-            if photo.low_confidence:
-                st.warning(
-                    "The image model is uncertain. It may show an unsupported "
-                    "condition or an unclear photo."
-                )
-            for rank, suggestion in enumerate(photo.suggestions, start=1):
-                if suggestion.is_uncertain:
-                    st.markdown(f"**{rank}. {UNCERTAIN_LABEL}**")
-                    st.caption("Not scored by the model.")
-                    continue
-                _render_confidence_bar(
-                    f"{rank}. {suggestion.condition}",
-                    suggestion.confidence,
-                )
-            st.caption(
-                f"Model: {photo.model_version or 'not recorded'}. Model scores are "
-                "not probabilities that a condition is present. The model supports "
-                "only a small set of skin-infection classes. Photo metadata is "
-                "stripped before analysis; photo bytes are not included in graph "
-                "evidence or exports."
-            )
+            _render_photo_suggestions(photo)
 
     selected_condition = None
     photo = result.photo_result

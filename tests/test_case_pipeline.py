@@ -121,6 +121,42 @@ def test_context_only_analysis_matches_graph_and_searches_publications() -> None
     image_classifier.assert_not_called()
 
 
+def test_static_demo_skips_live_sources_and_keeps_bundled_graph_evidence() -> None:
+    service, _, literature, epa, nws, _ = _service()
+    photo_result = ClassificationResult(
+        status=FetchStatus.OK,
+        suggestions=(
+            Suggestion(
+                condition="Dermatitis",
+                confidence=0.91,
+                evidence_state=EvidenceState.HYPOTHESIS,
+                model_version="browser ONNX",
+            ),
+        ),
+        model_version="browser ONNX",
+    )
+
+    result = service.analyze(
+        CaseContext(symptoms=("Dermatitis",), region="Tennessee"),
+        precomputed_photo_result=photo_result,
+        include_live_sources=False,
+    )
+
+    assert result.graph_matches
+    assert result.literature.status is FetchStatus.UNAVAILABLE
+    assert "Not queried" in (result.literature.message or "")
+    assert all(
+        source.status is FetchStatus.UNAVAILABLE for source in result.regional_sources
+    )
+    assert result.related_images is not None
+    assert result.related_images.status is FetchStatus.UNAVAILABLE
+    assert "Not queried" in (result.related_images.message or "")
+    literature.search.assert_not_called()
+    epa.fetch_tri_observations.assert_not_called()
+    nws.fetch_observations.assert_not_called()
+    service.wikimedia_client.search.assert_not_called()
+
+
 def test_case_analysis_uses_precomputed_browser_photo_result() -> None:
     service, _, _, _, _, image_classifier = _service()
     precomputed = ClassificationResult(
