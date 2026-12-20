@@ -3,6 +3,7 @@
 from unittest.mock import MagicMock, patch
 
 import pytest
+from google import genai
 
 from utils.ai.config import validate_gemini_key
 from utils.ai.pattern_engine import (
@@ -19,7 +20,7 @@ def test_validate_gemini_key_empty() -> None:
 
 
 def test_validate_gemini_key_success() -> None:
-    with patch("utils.ai.config.genai.Client") as mock_client_cls:
+    with patch.object(genai, "Client") as mock_client_cls:
         mock_client = MagicMock()
         mock_client.models.get.return_value = MagicMock()
         mock_client_cls.return_value = mock_client
@@ -31,7 +32,7 @@ def test_validate_gemini_key_success() -> None:
 
 
 def test_validate_gemini_key_failure() -> None:
-    with patch("utils.ai.config.genai.Client") as mock_client_cls:
+    with patch.object(genai, "Client") as mock_client_cls:
         mock_client = MagicMock()
         mock_client.models.get.side_effect = RuntimeError("API key invalid")
         mock_client_cls.return_value = mock_client

@@ -4,11 +4,13 @@ import io
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import pytest
 from PIL import Image
 
 from utils.image import (
     UNCERTAIN_LABEL,
     Suggestion,
+    classification_from_probabilities,
     classify,
     load_image,
     model_status,
@@ -18,7 +20,9 @@ from utils.image import (
 from utils.models import EvidenceState, FetchStatus
 
 
-def _create_test_image_bytes(color: str = "red", size: tuple[int, int] = (100, 100)) -> bytes:
+def _create_test_image_bytes(
+    color: str = "red", size: tuple[int, int] = (100, 100)
+) -> bytes:
     img = Image.new("RGB", size, color=color)
     buf = io.BytesIO()
     img.save(buf, format="PNG")
@@ -56,6 +60,73 @@ def test_model_status_missing_weights():
         available, reason = model_status()
         assert available is False
         assert "not installed" in (reason or "")
+
+
+def test_model_status_checks_runtime_without_importing_it():
+    with (
+        patch("utils.image.find_spec", return_value=object()),
+        patch(
+            "builtins.__import__", side_effect=AssertionError("unexpected import")
+        ) as importer,
+    ):
+        available, reason = model_status()
+
+    assert available is True
+    assert reason is None
+    importer.assert_not_called()
+
+
+def test_model_status_missing_runtime():
+    with patch("utils.image.find_spec", return_value=None):
+        available, reason = model_status()
+
+    assert available is False
+    assert "can't run the model" in (reason or "")
+
+
+def test_model_status_uses_browser_classifier_in_emscripten(monkeypatch):
+    monkeypatch.setattr("utils.image.is_browser_runtime", lambda: True)
+    monkeypatch.setattr("utils.image.MODEL_PATH", Path("/missing/model.pt"))
+
+    available, reason = model_status()
+
+    assert available is True
+    assert reason is None
+
+
+def test_classification_from_probabilities_preserves_ranked_result_rules():
+    scores = [0.02, 0.01, 0.03, 0.04, 0.10, 0.02, 0.73, 0.05]
+
+    result = classification_from_probabilities(scores, version="test model")
+
+    assert result.status is FetchStatus.OK
+    assert result.low_confidence is False
+    assert result.suggestions[0].condition == "Tinea / ringworm (fungal)"
+    assert result.suggestions[-1].is_uncertain is True
+    assert result.suggestions[0].model_version == "test model"
+
+
+def test_classification_from_probabilities_ranks_uncertain_first_for_close_scores():
+    result = classification_from_probabilities(
+        [0.13, 0.12, 0.11, 0.10, 0.14, 0.15, 0.16, 0.09]
+    )
+
+    assert result.low_confidence is True
+    assert result.suggestions[0].condition == UNCERTAIN_LABEL
+    assert result.suggestions[0].is_uncertain is True
+
+
+@pytest.mark.parametrize(
+    "scores",
+    [
+        [0.5] * 7,
+        [0.5] * 7 + [float("nan")],
+        [0.5] * 7 + [1.1],
+    ],
+)
+def test_classification_from_probabilities_rejects_invalid_scores(scores):
+    with pytest.raises(ValueError):
+        classification_from_probabilities(scores)
 
 
 def test_classify_live_model_on_synthetic_image():

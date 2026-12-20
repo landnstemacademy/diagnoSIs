@@ -1,6 +1,14 @@
 """Unit tests for the expanded knowledge graph and dynamic service operations."""
 
-from utils.graph import GRAPH_PATH, KnowledgeGraphService, load_knowledge_graph
+from unittest.mock import patch
+
+from utils.graph import (
+    GRAPH_PATH,
+    KnowledgeGraphService,
+    _build_local_view,
+    _build_view,
+    load_knowledge_graph,
+)
 from utils.image import CONDITION_NAMES, condition_graph_terms
 from utils.models import (
     EdgeId,
@@ -16,6 +24,19 @@ def test_expanded_knowledge_graph_scale() -> None:
     kg = load_knowledge_graph(GRAPH_PATH)
     assert len(kg.nodes) >= 100, f"Expected >= 100 nodes, got {len(kg.nodes)}"
     assert len(kg.edges) >= 150, f"Expected >= 150 edges, got {len(kg.edges)}"
+
+
+def test_local_graph_view_reuses_cached_fetch_results() -> None:
+    graph = load_knowledge_graph(GRAPH_PATH)
+    _build_local_view.clear()
+
+    with patch("utils.graph._build_view", wraps=_build_view) as build:
+        first = KnowledgeGraphService.build_view(graph, graph.edges)
+        second = KnowledgeGraphService.build_view(graph, graph.edges)
+
+    assert first == second
+    assert first is not second
+    assert build.call_count == 1
 
 
 def test_expanded_knowledge_graph_node_types() -> None:

@@ -239,11 +239,13 @@ def test_literature_clients_retry_rate_limits_and_transient_server_errors(
 ) -> None:
     client = client_type()
     retry = client._session.get_adapter(client.BASE_URL).max_retries
+    response = MagicMock()
+    response.headers = {"Retry-After": "10"}
 
     assert retry.total == 2
     assert {429, 500, 502, 503, 504}.issubset(retry.status_forcelist)
     assert retry.respect_retry_after_header is True
-    assert retry.retry_after_max == 3
+    assert retry.get_retry_after(response) == 3
 
 
 def test_pubmed_rejects_malformed_article_ids() -> None:

@@ -4,13 +4,13 @@ from __future__ import annotations
 
 import logging
 import os
-
-from dotenv import load_dotenv
-from google import genai
-from google.genai import errors
+import sys
 
 logger = logging.getLogger(__name__)
-load_dotenv()
+if sys.platform != "emscripten":
+    from dotenv import load_dotenv
+
+    load_dotenv()
 
 DEFAULT_GEMINI_MODEL = "gemini-3.1-flash-lite"
 SUPPORTED_GEMINI_MODELS: tuple[str, ...] = (
@@ -39,6 +39,12 @@ def validate_gemini_key(api_key: str, model: str = DEFAULT_GEMINI_MODEL) -> tupl
     clean_key = api_key.strip()
     if not clean_key:
         return False, "API key cannot be empty."
+
+    try:
+        from google import genai
+        from google.genai import errors
+    except ImportError as exc:
+        return False, f"Gemini dependencies are unavailable: {exc}"
 
     try:
         # Metadata lookup validates the key and model without consuming generation quota.

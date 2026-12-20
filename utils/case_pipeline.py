@@ -106,6 +106,8 @@ class CaseAnalysisService:
         image_bytes: bytes | None = None,
         *,
         manual_test_condition: str | None = None,
+        precomputed_photo_result: ClassificationResult | None = None,
+        include_live_sources: bool = True,
     ) -> CaseAnalysisResult:
         if manual_test_condition is not None:
             if manual_test_condition not in CONDITION_NAMES.values():
@@ -125,15 +127,47 @@ class CaseAnalysisService:
                 model_version="Manual test selection",
                 is_manual_test=True,
             )
+        elif precomputed_photo_result is not None:
+            photo_result = precomputed_photo_result
         else:
             photo_result = self._classify_photo(image_bytes)
-        related_images = self._search_related_images(photo_result)
         search_terms = self._search_terms(context, photo_result)
         graph_matches, regional_surveillance, graph_message = self._find_graph_evidence(
             search_terms
         )
-        literature = self._search_literature(search_terms)
-        regional_sources = self._fetch_regional_sources(context.region)
+        if include_live_sources:
+            related_images = self._search_related_images(photo_result)
+            literature = self._search_literature(search_terms)
+            regional_sources = self._fetch_regional_sources(context.region)
+        else:
+            unavailable_message = (
+                "Not queried in the static GitHub Pages demo; live external "
+                "sources are unavailable there."
+            )
+            related_images = (
+                SourceResult(
+                    "Wikimedia Commons",
+                    FetchStatus.UNAVAILABLE,
+                    message=unavailable_message,
+                )
+                if photo_result
+                and photo_result.status is FetchStatus.OK
+                and not photo_result.low_confidence
+                and any(
+                    not suggestion.is_uncertain
+                    for suggestion in photo_result.suggestions
+                )
+                else None
+            )
+            literature = SourceResult(
+                "Europe PMC",
+                FetchStatus.UNAVAILABLE,
+                message=unavailable_message,
+            )
+            regional_sources = tuple(
+                SourceResult(source, FetchStatus.UNAVAILABLE, message=unavailable_message)
+                for source in ("EPA Envirofacts TRI", "National Weather Service")
+            )
         regional_climate_matches = self._find_regional_climate_evidence(context.region)
         return CaseAnalysisResult(
             photo_result=photo_result,

@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import networkx as nx
+import streamlit as st
 
 from utils.entities import Entity, FetchContext, entity_from_record
 from utils.models import (
@@ -238,54 +239,76 @@ class KnowledgeGraphService:
         edges: tuple[GraphEdgeRecord, ...],
         context: FetchContext | None = None,
     ) -> GraphView:
-        # Default to local-only registry for bulk graph layout to prevent blocking remote API roundtrips.
-        from utils.entities import create_local_registry
+        if context is None:
+            return _build_local_view(data, edges)
+        return _build_view(data, edges, context)
 
-        fetch_context = context if context is not None else FetchContext(providers=create_local_registry())
-        node_map = {node.id: entity_from_record(node) for node in data.nodes}
-        graph = nx.MultiDiGraph()
-        for edge in edges:
-            source = node_map[edge.source_id]
-            target = node_map[edge.target_id]
-            graph.add_node(source.id, entity=source)
-            graph.add_node(target.id, entity=target)
-            graph.add_edge(
-                source.id,
-                target.id,
-                key=edge.id,
-                edge=edge,
-            )
 
-        degrees = dict(graph.degree())
-        nodes: dict[NodeId, GraphNode] = {}
-        for node_id, node_data in graph.nodes(data=True):
-            entity = node_data["entity"]
-            fetch = entity.fetch(fetch_context)
-            nodes[node_id] = GraphNode(
-                id=entity.id,
-                label=entity.name,
-                entity_type=entity.entity_type,
-                color=entity.node_color,
-                shape=entity.node_shape,
-                size=12 + min(degrees[node_id] * 3, 18),
-                fetch_status=fetch.status,
-                fetch_source=fetch.source,
-                fetch_record_count=len(fetch.records),
-                fetch_message=fetch.message,
-                fetch_records=fetch.records,
-            )
+@st.cache_data(show_spinner=False, max_entries=8)
+def _build_local_view(
+    data: KnowledgeGraphData,
+    edges: tuple[GraphEdgeRecord, ...],
+) -> GraphView:
+    return _build_view(data, edges, None)
 
-        view_edges = tuple(
-            GraphEdge(
-                record=edge_data["edge"],
-                source=node_map[edge_data["edge"].source_id],
-                target=node_map[edge_data["edge"].target_id],
-                label=edge_data["edge"].relationship_label,
-                state=edge_data["edge"].evidence_state,
-            )
-            for _, _, edge_data in graph.edges(data=True)
+
+def _build_view(
+    data: KnowledgeGraphData,
+    edges: tuple[GraphEdgeRecord, ...],
+    context: FetchContext | None,
+) -> GraphView:
+    # Default to local-only registry for bulk graph layout to prevent blocking remote API roundtrips.
+    from utils.entities import create_local_registry
+
+    fetch_context = (
+        context
+        if context is not None
+        else FetchContext(providers=create_local_registry())
+    )
+    node_map = {node.id: entity_from_record(node) for node in data.nodes}
+    graph = nx.MultiDiGraph()
+    for edge in edges:
+        source = node_map[edge.source_id]
+        target = node_map[edge.target_id]
+        graph.add_node(source.id, entity=source)
+        graph.add_node(target.id, entity=target)
+        graph.add_edge(
+            source.id,
+            target.id,
+            key=edge.id,
+            edge=edge,
         )
-        return GraphView(tuple(nodes.values()), view_edges)
+
+    degrees = dict(graph.degree())
+    nodes: dict[NodeId, GraphNode] = {}
+    for node_id, node_data in graph.nodes(data=True):
+        entity = node_data["entity"]
+        fetch = entity.fetch(fetch_context)
+        nodes[node_id] = GraphNode(
+            id=entity.id,
+            label=entity.name,
+            entity_type=entity.entity_type,
+            color=entity.node_color,
+            shape=entity.node_shape,
+            size=12 + min(degrees[node_id] * 3, 18),
+            fetch_status=fetch.status,
+            fetch_source=fetch.source,
+            fetch_record_count=len(fetch.records),
+            fetch_message=fetch.message,
+            fetch_records=fetch.records,
+        )
+
+    view_edges = tuple(
+        GraphEdge(
+            record=edge_data["edge"],
+            source=node_map[edge_data["edge"].source_id],
+            target=node_map[edge_data["edge"].target_id],
+            label=edge_data["edge"].relationship_label,
+            state=edge_data["edge"].evidence_state,
+        )
+        for _, _, edge_data in graph.edges(data=True)
+    )
+    return GraphView(tuple(nodes.values()), view_edges)
 
 
 def load_knowledge_graph(path: Path = GRAPH_PATH) -> KnowledgeGraphData:

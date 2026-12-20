@@ -28,6 +28,16 @@ jobs:
       - name: Configure GitHub Pages
         uses: actions/configure-pages@v5
 
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+
+      - name: Install ONNX export dependencies
+        run: |
+          python -m pip install --index-url https://download.pytorch.org/whl/cpu torch torchvision
+          python -m pip install ultralytics==8.4.217 onnx==1.24.0
+
       - name: Assemble static site
         run: |
           mkdir -p _site
@@ -35,6 +45,9 @@ jobs:
           cp streamlit_app.py _site/
           cp -R components utils data _site/
           cp consolidated_health_data.json _site/
+          python scripts/export_infection_model_onnx.py \
+            --output _site/components/image_classifier/classifier.onnx
+          python scripts/build_stlite_manifest.py _site
 
       - name: Upload site artifact
         uses: actions/upload-pages-artifact@v3

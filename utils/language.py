@@ -13,8 +13,6 @@ from pathlib import Path
 from typing import Any
 
 import streamlit as st
-from google import genai
-from google.genai import errors, types
 
 from utils.ai.config import DEFAULT_GEMINI_MODEL, get_gemini_api_key
 
@@ -26,7 +24,6 @@ _MODEL_ERRORS: tuple[type[Exception], ...] = (
     RuntimeError,
     TypeError,
     ValueError,
-    errors.APIError,
 )
 
 _MODE_KEY = "language_mode"
@@ -77,6 +74,12 @@ _OPTION_METHODS = {"multiselect", "radio", "selectbox", "select_slider"}
 
 
 def _generate_rewrite(text: str, model: str) -> str:
+    try:
+        from google import genai
+        from google.genai import errors, types
+    except ImportError as error:
+        raise RuntimeError("Gemini dependencies are unavailable.") from error
+
     api_key = get_gemini_api_key()
     if not api_key:
         raise RuntimeError(
@@ -108,7 +111,7 @@ def _generate_rewrite(text: str, model: str) -> str:
     return response.text.strip()
 
 
-@st.cache_data(show_spinner=False, max_entries=4096, scope="session")
+@st.cache_data(show_spinner=False, max_entries=4096)
 def simplify_text(text: str, model: str) -> str:
     """Rewrite one display string with the configured Gemini model."""
     if not text.strip():
@@ -271,11 +274,6 @@ def _wrap_streamlit_function(name: str, original: Any) -> Any:
                     args[0] = _simplify_if_selected(args[0])
                 elif isinstance(kwargs.get("label"), str):
                     kwargs["label"] = _simplify_if_selected(kwargs["label"])
-                if name in _OPTION_METHODS:
-                    display = kwargs.get("format_func") or str
-                    kwargs["format_func"] = lambda option: _simplify_if_selected(
-                        str(display(option))
-                    )
                 for parameter in ("help", "placeholder"):
                     if isinstance(kwargs.get(parameter), str):
                         kwargs[parameter] = _simplify_if_selected(kwargs[parameter])
@@ -293,9 +291,9 @@ def _wrap_streamlit_function(name: str, original: Any) -> Any:
         args = list(args)
         if name == "markdown":
             body = args[0] if args else kwargs.get("body")
-            if isinstance(body, str) and (
-                "<style" in body.lower() or 'aria-label="dAIgnosis"' in body
-            ):
+            if kwargs.get("unsafe_allow_html") is True:
+                return original(*args, **kwargs)
+            if isinstance(body, str) and "<style" in body.lower():
                 return original(*args, **kwargs)
 
         if name == "tabs":

@@ -1,18 +1,24 @@
-"""Public API clients for environmental, epidemiological, and literature data."""
+"""Public clients for environmental, epidemiological, and literature APIs."""
 
-from utils.api.cdc import CDCSocrataClient
-from utils.api.duckduckgo import DuckDuckGoClient, NewsArticle
-from utils.api.epa import EPAEnvirofactsClient
-from utils.api.europe_pmc import EuropePMCClient
-from utils.api.nws import NWSWeatherClient
-from utils.api.pubmed import PubMedClient
+from importlib import import_module
 
-__all__ = [
-    "CDCSocrataClient",
-    "DuckDuckGoClient",
-    "EPAEnvirofactsClient",
-    "EuropePMCClient",
-    "NWSWeatherClient",
-    "NewsArticle",
-    "PubMedClient",
-]
+_EXPORTS = {
+    "CDCSocrataClient": "utils.api.cdc",
+    "DuckDuckGoClient": "utils.api.duckduckgo",
+    "EPAEnvirofactsClient": "utils.api.epa",
+    "EuropePMCClient": "utils.api.europe_pmc",
+    "NWSWeatherClient": "utils.api.nws",
+    "NewsArticle": "utils.api.duckduckgo",
+    "PubMedClient": "utils.api.pubmed",
+}
+
+__all__ = list(_EXPORTS)
+
+
+def __getattr__(name: str):
+    module_name = _EXPORTS.get(name)
+    if module_name is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    value = getattr(import_module(module_name), name)
+    globals()[name] = value
+    return value

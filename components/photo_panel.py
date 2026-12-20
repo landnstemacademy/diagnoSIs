@@ -2,15 +2,29 @@
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import re
 from dataclasses import asdict, dataclass
+from datetime import date
+from uuid import uuid4
 
 import streamlit as st
 from pyvis.network import Network
 
+from components.browser_image_classifier import classify_image_in_browser
 from components.graph_component import graph_component
+from components.voice_capture import voice_capture
+from utils.ai.case_context import (
+    BODY_SITE_OPTIONS,
+    LOCATION_ROLE_OPTIONS,
+    REGION_OPTIONS,
+    SYMPTOM_OPTIONS,
+    CaseContextDraft,
+    browser_extraction_config,
+    validate_case_context,
+)
 from utils.api.wikimedia_commons import CommonsImage
 from utils.case_pipeline import (
     CaseAnalysisResult,
@@ -22,25 +36,41 @@ from utils.case_pipeline import (
 from utils.image import (
     CONDITION_NAMES,
     UNCERTAIN_LABEL,
+    ClassificationResult,
+    classification_from_probabilities,
     condition_graph_terms,
+    is_browser_runtime,
     load_image,
     model_status,
+    model_version,
 )
 from utils.models import FetchStatus
-from utils.providers import STATE_ABBRS
 from utils.text import plain_text
 
 _RESULT_KEY = "case_analysis_result"
 _IMAGE_TYPES = ["jpg", "jpeg", "png", "webp"]
-_SYMPTOMS = [
-    "Erythema (redness)",
-    "Pruritus (itching)",
-    "Pain / tenderness",
-    "Edema (swelling)",
-    "Purulent drainage",
-    "Vesicles / blisters",
-    "Desquamation (scaling)",
-]
+_VOICE_FIELD_LABELS = {
+    "case_body_site": "Body site / area of concern",
+    "case_region": "Relevant state / region",
+    "case_location_role": "Location role",
+    "case_symptoms": "Symptoms",
+    "case_other_symptoms": "Other symptoms",
+    "case_onset_date": "Symptom onset date",
+    "case_onset": "Onset / duration",
+    "case_exposure": "Relevant exposure history",
+    "case_clinician_findings": "Clinician-entered findings",
+}
+_VOICE_FIELD_ICONS = {
+    "case_body_site": "accessibility",
+    "case_region": "location_on",
+    "case_location_role": "work",
+    "case_symptoms": "medical_services",
+    "case_other_symptoms": "notes",
+    "case_onset_date": "calendar_month",
+    "case_onset": "schedule",
+    "case_exposure": "science",
+    "case_clinician_findings": "clinical_notes",
+}
 _CASE_GRAPH_SCRIPT = """
 network.once("stabilized", function () {
   network.setOptions({ physics: { enabled: false } });
@@ -148,6 +178,273 @@ def _format_source_status(source: SourceResult) -> str:
     return f"{source.source}: unavailable"
 
 
+def _case_context_proposal(draft: CaseContextDraft) -> dict[str, object]:
+    proposal: dict[str, object] = {}
+    if draft.body_site:
+        proposal["case_body_site"] = draft.body_site
+    if draft.region:
+        proposal["case_region"] = draft.region
+    if draft.location_role:
+        proposal["case_location_role"] = draft.location_role
+    if draft.symptoms:
+        proposal["case_symptoms"] = list(draft.symptoms)
+    if draft.other_symptoms:
+        proposal["case_other_symptoms"] = "\n".join(draft.other_symptoms)
+    if draft.onset_date:
+        proposal["case_onset_date"] = date.fromisoformat(draft.onset_date)
+    if draft.onset_duration:
+        proposal["case_onset"] = draft.onset_duration
+    if draft.exposure_history:
+        proposal["case_exposure"] = "\n".join(draft.exposure_history)
+    if draft.clinician_findings:
+        proposal["case_clinician_findings"] = draft.clinician_findings
+    return proposal
+
+
+def _is_empty_case_value(value: object) -> bool:
+    return value is None or value == "" or value == "Not specified" or value == []
+
+
+def _fill_empty_case_fields() -> None:
+    proposal = st.session_state.get("case_voice_proposal")
+    if not isinstance(proposal, dict):
+        return
+    applied_fields = []
+    skipped_fields = []
+    for key, value in proposal.items():
+        if _is_empty_case_value(st.session_state.get(key)):
+            st.session_state[key] = value
+            applied_fields.append(_VOICE_FIELD_LABELS[key])
+        else:
+            skipped_fields.append(_VOICE_FIELD_LABELS[key])
+    st.session_state["case_voice_applied_fields"] = tuple(applied_fields)
+    st.session_state["case_voice_skipped_fields"] = tuple(skipped_fields)
+    st.session_state.pop("case_voice_proposal", None)
+    st.session_state.pop("case_voice_proposal_transcript", None)
+
+
+def _display_case_value(value: object) -> str:
+    if _is_empty_case_value(value):
+        return "empty"
+    if isinstance(value, date):
+        return value.isoformat()
+    if isinstance(value, list):
+        return ", ".join(str(item) for item in value)
+    return str(value)
+
+
+def _apply_case_voice_extraction(transcript: str, extraction: object) -> None:
+    st.session_state.pop("case_voice_proposal", None)
+    st.session_state.pop("case_voice_proposal_transcript", None)
+    st.session_state.pop("case_voice_applied_fields", None)
+    st.session_state.pop("case_voice_skipped_fields", None)
+    st.session_state.pop("case_voice_error", None)
+    try:
+        draft = validate_case_context(extraction, transcript)
+        proposal = _case_context_proposal(draft)
+        if not proposal:
+            raise ValueError(
+                "No case details were found. Edit the transcript or try recording again."
+            )
+        st.session_state["case_voice_proposal"] = proposal
+        st.session_state["case_voice_proposal_transcript"] = transcript
+    except (OSError, RuntimeError, TypeError, ValueError) as error:
+        st.session_state["case_voice_error"] = str(error)
+
+
+def _request_case_voice_extraction() -> None:
+    st.session_state["case_voice_extract_request_id"] = uuid4().hex
+    st.session_state.pop("case_voice_error", None)
+
+
+def _enable_browser_speech_fallback() -> None:
+    st.session_state["case_voice_transcription_mode"] = "browser"
+
+
+def _render_case_voice_button() -> bool:
+    if st.session_state.get("case_voice_transcription_mode") == "browser":
+        status_message = (
+            "Browser fallback selected. Tap the mic to start a new recording."
+        )
+    elif "case_voice_transcription_error" in st.session_state:
+        status_message = "Whistle failed. Review the error and choose a fallback."
+    elif st.session_state.get("case_voice_extract_request_id"):
+        status_message = "Extracting case details locally with Needle…"
+    elif "case_voice_proposal" in st.session_state:
+        status_message = "Suggestions ready below. Review before applying."
+    elif "case_voice_error" in st.session_state:
+        status_message = "Extraction did not finish. Edit the transcript or try again."
+    elif st.session_state.get("case_voice_transcript"):
+        status_message = "Transcript ready. Review or edit it below."
+    else:
+        status_message = "Tap once to start; tap again when you are done speaking."
+
+    current_transcript = st.session_state.get("case_voice_transcript", "")
+    extraction_config = browser_extraction_config()
+    voice_result = voice_capture(
+        current_transcript if isinstance(current_transcript, str) else "",
+        status_message,
+        transcription_mode=st.session_state.get(
+            "case_voice_transcription_mode", "whistle"
+        ),
+        transcription_result_event_id=st.session_state.get(
+            "case_voice_transcription_result_event_id"
+        ),
+        extraction_request_id=st.session_state.get(
+            "case_voice_extract_request_id"
+        ),
+        extraction_tool=extraction_config["tool"],
+        extraction_system=extraction_config["system"],
+        key="case_voice_capture",
+    )
+    new_transcript = bool(st.session_state.pop("case_voice_pending_extraction", False))
+    if isinstance(voice_result, dict):
+        event_id = voice_result.get("eventId")
+        transcript = voice_result.get("transcript")
+        kind = voice_result.get("kind")
+        if isinstance(transcript, str) and kind == "draft":
+            st.session_state["case_voice_transcript"] = transcript
+            if st.session_state.get("case_voice_proposal_transcript") != transcript:
+                st.session_state.pop("case_voice_proposal", None)
+                st.session_state.pop("case_voice_proposal_transcript", None)
+        if (
+            kind in {"browser_error", "capture_error", "transcription_error"}
+            and isinstance(event_id, str)
+            and event_id != st.session_state.get("case_voice_last_event_id")
+        ):
+            st.session_state["case_voice_last_event_id"] = event_id
+            message = voice_result.get("message")
+            st.session_state["case_voice_transcription_error"] = (
+                message if isinstance(message, str) else "Voice transcription failed."
+            )
+            st.session_state["case_voice_transcription_mode"] = "whistle"
+        if (
+            kind == "extraction_complete"
+            and isinstance(event_id, str)
+            and event_id == st.session_state.get("case_voice_extract_request_id")
+            and event_id != st.session_state.get("case_voice_last_event_id")
+        ):
+            st.session_state["case_voice_last_event_id"] = event_id
+            st.session_state.pop("case_voice_extract_request_id", None)
+            extraction = voice_result.get("extraction")
+            extraction_transcript = voice_result.get("transcript")
+            if not isinstance(extraction_transcript, str):
+                extraction_transcript = st.session_state.get(
+                    "case_voice_transcript", ""
+                )
+            _apply_case_voice_extraction(extraction_transcript, extraction)
+        if (
+            kind == "extraction_error"
+            and isinstance(event_id, str)
+            and event_id == st.session_state.get("case_voice_extract_request_id")
+            and event_id != st.session_state.get("case_voice_last_event_id")
+        ):
+            st.session_state["case_voice_last_event_id"] = event_id
+            st.session_state.pop("case_voice_extract_request_id", None)
+            message = voice_result.get("message")
+            st.session_state["case_voice_error"] = (
+                message if isinstance(message, str) else "Needle extraction failed."
+            )
+        if (
+            kind == "complete"
+            and isinstance(event_id, str)
+            and isinstance(transcript, str)
+            and event_id != st.session_state.get("case_voice_last_event_id")
+        ):
+            st.session_state["case_voice_last_event_id"] = event_id
+            st.session_state["case_voice_transcript"] = transcript
+            st.session_state["case_voice_transcription_result_event_id"] = event_id
+            st.session_state["case_voice_transcription_mode"] = "whistle"
+            st.session_state.pop("case_voice_transcription_error", None)
+            new_transcript = True
+    return new_transcript
+
+
+def _render_case_voice_review(new_transcript: bool) -> None:
+    transcript = st.session_state.get("case_voice_transcript", "")
+    if not isinstance(transcript, str):
+        transcript = ""
+    proposal = st.session_state.get("case_voice_proposal")
+    if (
+        isinstance(proposal, dict)
+        and st.session_state.get("case_voice_proposal_transcript") != transcript
+    ):
+        st.session_state.pop("case_voice_proposal", None)
+        st.session_state.pop("case_voice_proposal_transcript", None)
+
+    if st.button("Extract fields", key="extract_case_voice"):
+        _request_case_voice_extraction()
+        st.rerun()
+    if new_transcript:
+        _request_case_voice_extraction()
+        st.rerun()
+
+    error = st.session_state.get("case_voice_error")
+    if isinstance(error, str):
+        st.error(f"Could not extract case details: {error}")
+
+    transcription_error = st.session_state.get("case_voice_transcription_error")
+    if isinstance(transcription_error, str):
+        st.error(f"Voice transcription failed: {transcription_error}")
+    if st.session_state.get("case_voice_transcription_mode") == "browser":
+        st.info(
+            "Browser speech is selected. Tap the mic to start a new recording; "
+            "audio may be processed by the browser provider."
+        )
+    elif isinstance(transcription_error, str):
+        st.warning(
+            "Browser speech recognition may send a new recording to the browser "
+            "provider for processing."
+        )
+        st.button(
+            "Use browser speech for next recording",
+            key="case_voice_browser_fallback",
+            on_click=_enable_browser_speech_fallback,
+        )
+
+    proposal = st.session_state.get("case_voice_proposal")
+    if isinstance(proposal, dict) and proposal:
+        st.markdown("**Review extracted fields**")
+        st.caption(
+            "Suggestions are shown for review. Filling applies them only to empty "
+            "fields; anything already entered is left unchanged."
+        )
+        for key, value in proposal.items():
+            icon = _VOICE_FIELD_ICONS[key]
+            st.markdown(
+                f":material/{icon}: **{_VOICE_FIELD_LABELS[key]}:** "
+                f"{_display_case_value(value)}"
+            )
+            current_value = st.session_state.get(key)
+            if not _is_empty_case_value(current_value):
+                st.caption(
+                    f"Already entered: {_display_case_value(current_value)} "
+                    "(will be kept)."
+                )
+        has_empty_fields = any(
+            _is_empty_case_value(st.session_state.get(key)) for key in proposal
+        )
+        st.button(
+            "Fill empty fields",
+            type="primary",
+            disabled=not has_empty_fields,
+            key="apply_case_voice",
+            on_click=_fill_empty_case_fields,
+        )
+        if not has_empty_fields:
+            st.info("All suggested fields already have values; nothing was changed.")
+
+    applied_fields = st.session_state.get("case_voice_applied_fields")
+    if applied_fields:
+        message = f"Filled: {', '.join(applied_fields)}."
+        skipped_fields = st.session_state.get("case_voice_skipped_fields", ())
+        if skipped_fields:
+            message += f" Kept existing values for: {', '.join(skipped_fields)}."
+        st.success(message)
+    elif applied_fields == ():
+        st.info("No extracted fields were applied.")
+
+
 _CONFIDENCE_BANDS = (
     (0.75, "green"),
     (0.50, "orange"),
@@ -178,6 +475,33 @@ def _render_confidence_bar(label: str, confidence: float | None) -> None:
         width="content",
     )
     st.progress(score)
+
+
+def _render_photo_suggestions(photo: ClassificationResult) -> None:
+    if photo.status is not FetchStatus.OK:
+        st.info(photo.message or "Image suggestions are unavailable.")
+        return
+    if photo.low_confidence:
+        st.warning(
+            "The image model is uncertain. It may show an unsupported "
+            "condition or an unclear photo."
+        )
+    for rank, suggestion in enumerate(photo.suggestions, start=1):
+        if suggestion.is_uncertain:
+            st.markdown(f"**{rank}. {UNCERTAIN_LABEL}**")
+            st.caption("Not scored by the model.")
+            continue
+        _render_confidence_bar(
+            f"{rank}. {suggestion.condition}",
+            suggestion.confidence,
+        )
+    st.caption(
+        f"Model: {photo.model_version or 'not recorded'}. Model scores are "
+        "not probabilities that a condition is present. The model supports "
+        "only a small set of skin-infection classes. Photo metadata is "
+        "stripped before analysis; photo bytes are not included in graph "
+        "evidence or exports."
+    )
 
 
 def _regional_context_items(
@@ -321,46 +645,103 @@ def _infer_regional_climate_similarities(
     return tuple(similarities.values())
 
 
+def _browser_photo_classification(
+    image_bytes: bytes,
+) -> tuple[ClassificationResult | None, bool]:
+    request_id = hashlib.sha256(image_bytes).hexdigest()
+    if st.session_state.get("browser_photo_request_id") != request_id:
+        st.session_state["browser_photo_request_id"] = request_id
+        st.session_state.pop("browser_photo_result", None)
+        st.session_state.pop("browser_photo_result_request_id", None)
+
+    response = classify_image_in_browser(
+        base64.b64encode(image_bytes).decode("ascii"),
+        request_id,
+        key="browser_photo_classifier",
+    )
+    if (
+        isinstance(response, dict)
+        and response.get("requestId") == request_id
+        and response.get("kind") in {"classification", "error"}
+        and st.session_state.get("browser_photo_result_request_id") != request_id
+    ):
+        if response["kind"] == "classification":
+            scores = response.get("scores")
+            try:
+                if not isinstance(scores, list):
+                    raise TypeError("The browser model returned invalid scores.")
+                result = classification_from_probabilities(
+                    scores,
+                    version=model_version(),
+                )
+            except (TypeError, ValueError) as error:
+                result = ClassificationResult(
+                    status=FetchStatus.UNAVAILABLE,
+                    message=f"Browser photo classification failed: {error}",
+                    model_version=model_version(),
+                )
+        else:
+            message = response.get("message")
+            result = ClassificationResult(
+                status=FetchStatus.UNAVAILABLE,
+                message=(
+                    f"Browser photo classification failed: {message}"
+                    if isinstance(message, str)
+                    else "Browser photo classification failed."
+                ),
+                model_version=model_version(),
+            )
+        st.session_state["browser_photo_result"] = result
+        st.session_state["browser_photo_result_request_id"] = request_id
+
+    result = st.session_state.get("browser_photo_result")
+    ready = st.session_state.get("browser_photo_result_request_id") == request_id
+    if isinstance(result, ClassificationResult) and ready:
+        return result, False
+    return None, True
+
+
 def render_photo_panel(service: CaseAnalysisService) -> None:
     """Draw optional context/photo inputs and run the explicit case pipeline."""
     st.subheader("Case intake")
     st.caption(
-        "Enter only what is useful. A broad region is enough; do not enter a name, "
-        "address, or other identifying details."
+        "Describe relevant case details or use the mic. Avoid names and addresses."
     )
 
     model_available, model_reason = model_status()
-    with st.expander("Case context (optional)", expanded=False):
+    new_transcript = _render_case_voice_button()
+
+    with st.expander(
+        "Case context (optional)",
+        expanded=bool(
+            st.session_state.get("case_voice_transcript")
+            or st.session_state.get("case_voice_proposal")
+            or st.session_state.get("case_voice_error")
+            or st.session_state.get("case_voice_transcription_error")
+        ),
+    ):
+        _render_case_voice_review(new_transcript)
+        st.caption(
+            "Whistle transcription and Needle extraction run locally in your "
+            "browser. Model weights download from Cactus/Hugging Face on first "
+            "use and are cached. If Whistle fails, browser speech is an optional "
+            "user-selected fallback and may send audio to its provider. Type or "
+            "paste a transcript if you prefer."
+        )
         body_site = st.selectbox(
             "Body site / area of concern",
-            [
-                "Not specified",
-                "Skin / visible lesion",
-                "Face / head",
-                "Neck / torso",
-                "Upper extremity / hand",
-                "Lower extremity / foot",
-                "Generalized",
-                "Other / not listed",
-            ],
+            ["Not specified", *BODY_SITE_OPTIONS],
             key="case_body_site",
         )
-        region_options = [
-            "Not specified",
-            *sorted(
-                {name.title() for name in (*STATE_ABBRS, "district of columbia")},
-                key=str.casefold,
-            ),
-        ]
         case_region = st.selectbox(
             "Relevant state / region",
-            region_options,
+            ["Not specified", *REGION_OPTIONS],
             key="case_region",
             help="A state or broad region supports regional evidence; avoid a precise address.",
         )
         location_role = st.selectbox(
             "What does this location represent?",
-            ["Not specified", "Home", "Work", "Possible exposure site"],
+            ["Not specified", *LOCATION_ROLE_OPTIONS],
             key="case_location_role",
         )
         onset_date = st.date_input(
@@ -370,7 +751,7 @@ def render_photo_panel(service: CaseAnalysisService) -> None:
         )
         selected_symptoms = st.multiselect(
             "Symptoms (optional)",
-            _SYMPTOMS,
+            SYMPTOM_OPTIONS,
             key="case_symptoms",
         )
         other_symptoms = st.text_area(
@@ -460,6 +841,21 @@ def render_photo_panel(service: CaseAnalysisService) -> None:
         if close_up is not None and manual_test_condition is None
         else None
     )
+    browser_photo_result = None
+    browser_inference_pending = False
+    if is_browser_runtime():
+        if image_bytes is not None:
+            browser_photo_result, browser_inference_pending = (
+                _browser_photo_classification(image_bytes)
+            )
+        else:
+            for key in (
+                "browser_photo_request_id",
+                "browser_photo_result",
+                "browser_photo_result_request_id",
+            ):
+                st.session_state.pop(key, None)
+
     signature = _case_signature(context, image_bytes, manual_test_condition)
     st.session_state["case_input_signature"] = signature
     stored = st.session_state.get(_RESULT_KEY)
@@ -471,7 +867,18 @@ def render_photo_panel(service: CaseAnalysisService) -> None:
             context.region or "All Mapped Regions"
         )
 
-    if st.button("Analyze case", type="primary", key="analyze_case"):
+    if browser_inference_pending:
+        st.info("Waiting for the in-browser photo model to finish.")
+    elif browser_photo_result is not None:
+        st.markdown("#### Skin-photo suggestions")
+        _render_photo_suggestions(browser_photo_result)
+
+    if st.button(
+        "Analyze case",
+        type="primary",
+        key="analyze_case",
+        disabled=browser_inference_pending,
+    ):
         has_input = any(
             (
                 context.body_site,
@@ -494,6 +901,8 @@ def render_photo_panel(service: CaseAnalysisService) -> None:
                     context,
                     image_bytes,
                     manual_test_condition=manual_test_condition,
+                    precomputed_photo_result=browser_photo_result,
+                    include_live_sources=not is_browser_runtime(),
                 )
             st.session_state[_RESULT_KEY] = {
                 "signature": signature,
@@ -524,6 +933,7 @@ def render_photo_panel(service: CaseAnalysisService) -> None:
                 )
                 if focus_term:
                     st.session_state["graph_search_query"] = focus_term
+            st.success("Case analysis complete. Review the results below.")
 
 
 def render_case_review_status() -> None:
@@ -966,13 +1376,13 @@ def _render_evidence_detail(match: CaseEvidenceMatch) -> None:
     else:
         st.caption("No source citation is recorded.")
     if edge.supporting_text or edge.limitations:
-        with st.expander("Supporting details", expanded=False):
-            if edge.supporting_text:
-                st.markdown("**Supporting passage**")
-                st.write(plain_text(edge.supporting_text))
-            if edge.limitations:
-                st.markdown("**Limitations**")
-                st.write(plain_text(edge.limitations))
+        st.markdown("**Supporting details**")
+        if edge.supporting_text:
+            st.markdown("**Supporting passage**")
+            st.write(plain_text(edge.supporting_text))
+        if edge.limitations:
+            st.markdown("**Limitations**")
+            st.write(plain_text(edge.limitations))
 
 
 def _case_edge_label(match: CaseEvidenceMatch) -> str:
@@ -1404,8 +1814,8 @@ def _render_literature(
                     preview = abstract[:420].rsplit(" ", 1)[0]
                     st.caption("No extracted graph summary; abstract preview:")
                     st.write(f"{preview}…" if len(abstract) > len(preview) else preview)
-                with st.expander("Full abstract (plain text)", expanded=False):
-                    st.write(abstract)
+                st.markdown("**Full abstract (plain text)**")
+                st.write(abstract)
 
 
 def _render_regional_sources(sources: tuple[SourceResult, ...]) -> None:
@@ -1542,27 +1952,7 @@ def render_case_results() -> None:
         elif photo.status is not FetchStatus.OK:
             st.info(photo.message or "Image suggestions are unavailable.")
         else:
-            if photo.low_confidence:
-                st.warning(
-                    "The image model is uncertain. It may show an unsupported "
-                    "condition or an unclear photo."
-                )
-            for rank, suggestion in enumerate(photo.suggestions, start=1):
-                if suggestion.is_uncertain:
-                    st.markdown(f"**{rank}. {UNCERTAIN_LABEL}**")
-                    st.caption("Not scored by the model.")
-                    continue
-                _render_confidence_bar(
-                    f"{rank}. {suggestion.condition}",
-                    suggestion.confidence,
-                )
-            st.caption(
-                f"Model: {photo.model_version or 'not recorded'}. Model scores are "
-                "not probabilities that a condition is present. The model supports "
-                "only a small set of skin-infection classes. Photo metadata is "
-                "stripped before analysis; photo bytes are not included in graph "
-                "evidence or exports."
-            )
+            _render_photo_suggestions(photo)
 
     selected_condition = None
     photo = result.photo_result
