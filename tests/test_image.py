@@ -81,7 +81,7 @@ def test_classify_low_confidence_ranks_uncertain_first():
     mock_model = MagicMock()
     mock_model.predict.return_value = [mock_box]
 
-    with patch("utils.image._load_model", return_value=mock_model):
+    with patch("utils.image._load_models", return_value=(mock_model,)):
         img = Image.new("RGB", (224, 224), color="gray")
         result = classify(img)
 

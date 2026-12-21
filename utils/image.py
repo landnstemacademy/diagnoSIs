@@ -1,4 +1,4 @@
-"""Skin-infection photo classification (YOLO11s-cls).
+"""Skin-infection photo classification (YOLO11s-cls + YOLO11m-cls).
 
 ``classify`` never returns a single hard label. It returns ranked
 suggestions with confidences plus an always-present *uncertain /
@@ -26,6 +26,8 @@ logger = logging.getLogger(__name__)
 
 MODELS_DIR = Path(__file__).resolve().parents[1] / "models"
 MODEL_PATH = MODELS_DIR / "yolo11s_infection_cls.pt"
+# Optional second model; its answers are averaged with the first.
+SECOND_MODEL_PATH = MODELS_DIR / "yolo11m_infection_cls.pt"
 METRICS_PATH = MODELS_DIR / "yolo11s_infection_cls_metrics.json"
 DEFAULT_IMAGE_SIZE = 224
 TOP_K = 3
@@ -55,8 +57,8 @@ CONDITION_NAMES: dict[str, str] = {
     "tungiasis": "Tungiasis (sand flea)",
     "myiasis": "Myiasis (fly larvae)",
     "larva_migrans_nematode": "Larva migrans / nematode (worm)",
-    "tick_bite": "Tick bite",
-    "insect_bite": "Insect bite",
+    "tick_bite": "Tick or tick bite",
+    "insect_bite": "Insect or insect bite",
     # Bacterial
     "lyme_disease": "Lyme disease (tick-borne bacteria)",
     "cellulitis_impetigo": "Cellulitis / impetigo (bacterial)",
@@ -70,6 +72,7 @@ CONDITION_NAMES: dict[str, str] = {
     # Look-alike classes that are not infections
     "nail_other": "Nail problem, not an infection",
     "healthy_skin": "Healthy skin (no infection seen)",
+    "scar": "Scar, not an infection",
 }
 
 # The first term is used as the graph search query, so every label needs one.
@@ -101,6 +104,7 @@ CONDITION_GRAPH_TERMS: dict[str, tuple[str, ...]] = {
     "nail_fungus": ("Nail fungus", "Onychomycosis"),
     "nail_other": ("Nail disease",),
     "healthy_skin": ("Healthy skin",),
+    "scar": ("Scar",),
 }
 
 # Labels the knowledge graph has no node for yet. Remove each one as it is added.
@@ -120,6 +124,7 @@ CONDITIONS_MISSING_FROM_GRAPH = frozenset(
         "tinea_versicolor",
         "nail_other",
         "healthy_skin",
+        "scar",
     }
 )
 
@@ -198,14 +203,15 @@ def model_class_count() -> int:
 
 
 @lru_cache(maxsize=1)
-def _load_model():
+def _load_models():
     import os
 
     # macOS sandbox blocks writes to standard Application Support directory.
     os.environ.setdefault("YOLO_CONFIG_DIR", "/tmp/Ultralytics")
     from ultralytics import YOLO
 
-    return YOLO(str(MODEL_PATH), task="classify")
+    paths = (MODEL_PATH, SECOND_MODEL_PATH) if SECOND_MODEL_PATH.exists() else (MODEL_PATH,)
+    return tuple(YOLO(str(p), task="classify") for p in paths)
 
 
 def model_status() -> tuple[bool, str | None]:
@@ -228,11 +234,19 @@ def classify(image: Image.Image) -> ClassificationResult:
     if not available:
         return ClassificationResult(FetchStatus.UNAVAILABLE, message=reason)
 
+    from PIL import ImageOps
+
     version = model_version()
+    clean = strip_exif(image)
     try:
-        result = _load_model().predict(
-            strip_exif(image), imgsz=model_image_size(), verbose=False
-        )[0]
+        # Each model also sees the mirror image; all answers are averaged.
+        results = [
+            r
+            for model in _load_models()
+            for r in model.predict(
+                [clean, ImageOps.mirror(clean)], imgsz=model_image_size(), verbose=False
+            )
+        ]
     except Exception:
         logger.exception("Classification failed")
         return ClassificationResult(
@@ -241,7 +255,8 @@ def classify(image: Image.Image) -> ClassificationResult:
             model_version=version,
         )
 
-    probs = result.probs.data.tolist()
+    names = results[0].names
+    probs = [sum(col) / len(results) for col in zip(*(r.probs.data.tolist() for r in results))]
     ranked = sorted(enumerate(probs), key=lambda p: p[1], reverse=True)[:TOP_K]
     top1 = ranked[0][1]
     margin = top1 - (ranked[1][1] if len(ranked) > 1 else 0.0)
@@ -249,7 +264,7 @@ def classify(image: Image.Image) -> ClassificationResult:
 
     suggestions = [
         Suggestion(
-            condition=CONDITION_NAMES.get(result.names[i], result.names[i]),
+            condition=CONDITION_NAMES.get(names[i], names[i]),
             confidence=round(p, 4),
             evidence_state=EvidenceState.HYPOTHESIS,
             model_version=version,

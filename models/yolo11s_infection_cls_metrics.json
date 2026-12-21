@@ -1,6 +1,6 @@
 {
-  "model": "yolo11s_infection_cls.pt",
-  "base": "yolo11s-cls.pt",
+  "model": "yolo11s_infection_cls.pt + yolo11m_infection_cls.pt, each also on the mirror image, answers averaged",
+  "base": "Dec 6 split + skin-tone photos + scar class + extra healthy skin, phone photos doubled (runs/stronger)",
   "imgsz": 320,
   "classes": {
     "0": "candidiasis",
@@ -23,215 +23,53 @@
     "17": "nail_other",
     "18": "paronychia",
     "19": "scabies",
-    "20": "shingles",
-    "21": "tick_bite",
-    "22": "tinea_ringworm",
-    "23": "tinea_versicolor",
-    "24": "tungiasis",
-    "25": "viral_exanthem",
-    "26": "warts"
+    "20": "scar",
+    "21": "shingles",
+    "22": "tick_bite",
+    "23": "tinea_ringworm",
+    "24": "tinea_versicolor",
+    "25": "tungiasis",
+    "26": "viral_exanthem",
+    "27": "warts"
   },
-  "test_top1": 0.6459,
-  "test_top5": 0.9097,
+  "test_top1": 0.7216,
+  "test_top5": 0.9279,
   "test": {
-    "images": 1395,
-    "top1": 0.6459,
-    "top5": 0.9097,
-    "balanced_top1": 0.6255,
-    "per_group": {
-      "other": {
-        "top1": 0.659,
-        "images": 622
-      },
-      "parasitic": {
-        "top1": 0.631,
-        "images": 244
-      },
-      "viral": {
-        "top1": 0.637,
-        "images": 529
-      }
-    },
-    "per_class": {
-      "candidiasis": {
-        "top1": 0.545,
-        "images": 44
-      },
-      "cellulitis_impetigo": {
-        "top1": 0.532,
-        "images": 77
-      },
-      "chickenpox": {
-        "top1": 0.814,
-        "images": 43
-      },
-      "cowpox": {
-        "top1": 0.154,
-        "images": 13
-      },
-      "folliculitis": {
-        "top1": 0.591,
-        "images": 93
-      },
-      "hand_foot_mouth": {
-        "top1": 0.816,
-        "images": 38
-      },
-      "healthy_skin": {
-        "top1": 0.909,
-        "images": 22
-      },
-      "herpes_simplex": {
-        "top1": 0.617,
-        "images": 120
-      },
-      "insect_bite": {
-        "top1": 0.587,
-        "images": 75
-      },
-      "larva_migrans_nematode": {
-        "top1": 0.87,
-        "images": 46
-      },
-      "lice": {
-        "top1": 0.588,
-        "images": 17
-      },
-      "lyme_disease": {
-        "top1": 0.8,
-        "images": 20
-      },
-      "measles": {
-        "top1": 0.545,
-        "images": 11
-      },
-      "molluscum": {
-        "top1": 0.452,
-        "images": 31
-      },
-      "mpox": {
-        "top1": 0.702,
-        "images": 57
-      },
-      "myiasis": {
-        "top1": 0.6,
-        "images": 10
-      },
-      "nail_fungus": {
-        "top1": 0.871,
-        "images": 62
-      },
-      "nail_other": {
-        "top1": 0.758,
-        "images": 120
-      },
-      "paronychia": {
-        "top1": 0.667,
-        "images": 27
-      },
-      "scabies": {
-        "top1": 0.554,
-        "images": 65
-      },
-      "shingles": {
-        "top1": 0.478,
-        "images": 67
-      },
-      "tick_bite": {
-        "top1": 0.5,
-        "images": 18
-      },
-      "tinea_ringworm": {
-        "top1": 0.625,
-        "images": 120
-      },
-      "tinea_versicolor": {
-        "top1": 0.432,
-        "images": 37
-      },
-      "tungiasis": {
-        "top1": 0.692,
-        "images": 13
-      },
-      "viral_exanthem": {
-        "top1": 0.433,
-        "images": 30
-      },
-      "warts": {
-        "top1": 0.756,
-        "images": 119
-      }
-    },
-    "per_source": {
-      "dermnet": {
-        "top1": 0.637,
-        "images": 534
-      },
-      "fitz": {
-        "top1": 0.706,
-        "images": 180
-      },
-      "humayoun": {
-        "top1": 0.667,
-        "images": 96
-      },
-      "kaggle": {
-        "top1": 0.855,
-        "images": 186
-      },
-      "msld": {
-        "top1": 0.703,
-        "images": 155
-      },
-      "scin": {
-        "top1": 0.418,
-        "images": 244
-      }
-    },
-    "per_skin_type": {
-      "dark (V-VI)": {
-        "top1": 0.429,
-        "images": 28
-      },
-      "light (I-II)": {
-        "top1": 0.547,
-        "images": 181
-      },
-      "medium (III-IV)": {
-        "top1": 0.562,
-        "images": 192
-      }
-    },
-    "top_confusions": {
-      "insect_bite -> folliculitis": 19,
-      "cellulitis_impetigo -> herpes_simplex": 12,
-      "herpes_simplex -> tinea_ringworm": 11,
-      "tinea_versicolor -> folliculitis": 11,
-      "candidiasis -> herpes_simplex": 10,
-      "nail_other -> paronychia": 10,
-      "cowpox -> mpox": 9,
-      "folliculitis -> scabies": 9,
-      "tinea_ringworm -> insect_bite": 8,
-      "tinea_ringworm -> folliculitis": 8,
-      "tinea_ringworm -> cellulitis_impetigo": 8,
-      "folliculitis -> insect_bite": 7,
-      "nail_other -> nail_fungus": 7,
-      "shingles -> herpes_simplex": 7,
-      "warts -> herpes_simplex": 7
+    "images": 1595,
+    "top1": 0.7216,
+    "top5": 0.9279,
+    "balanced_top1": 0.6989,
+    "original_1395_top1": 0.6939,
+    "original_1395_images": 1395,
+    "per_class_top1": {
+      "candidiasis": 0.6136,
+      "cellulitis_impetigo": 0.5065,
+      "chickenpox": 0.8605,
+      "cowpox": 0.3846,
+      "folliculitis": 0.6989,
+      "hand_foot_mouth": 0.8421,
+      "healthy_skin": 0.9098,
+      "herpes_simplex": 0.7083,
+      "insect_bite": 0.6,
+      "larva_migrans_nematode": 0.913,
+      "lice": 0.7059,
+      "lyme_disease": 0.85,
+      "measles": 0.6364,
+      "molluscum": 0.3871,
+      "mpox": 0.7368,
+      "myiasis": 0.8,
+      "nail_fungus": 0.8871,
+      "nail_other": 0.7833,
+      "paronychia": 0.6667,
+      "scabies": 0.5385,
+      "scar": 0.92,
+      "shingles": 0.5522,
+      "tick_bite": 0.6111,
+      "tinea_ringworm": 0.6667,
+      "tinea_versicolor": 0.4595,
+      "tungiasis": 0.9231,
+      "viral_exanthem": 0.6,
+      "warts": 0.8067
     }
-  },
-  "val_balanced_top1": {
-    "224": 0.6188,
-    "320": 0.6345
-  },
-  "train_args": {
-    "epochs": 40,
-    "imgsz": [
-      224,
-      320
-    ],
-    "batch": 32,
-    "patience": 10,
-    "device": "mps"
   }
 }
