@@ -260,7 +260,6 @@
         transcript = input.value;
         if (transcript === lastSentTranscript && kind === "draft") return;
         lastSentTranscript = transcript;
-        hasPendingEdits = false;
         bridge.value({
           transcript,
           kind,

@@ -263,6 +263,16 @@ def test_voice_component_has_resizable_textarea_and_embedded_mic() -> None:
     assert 'id="toggle"' in component_html
     assert "position: absolute" in component_html
     assert "!hasPendingEdits" in component_html
+    draft_sender = component_html.split("function sendTranscript(kind) {", 1)[1].split(
+        "\n      }", 1
+    )[0]
+    assert "hasPendingEdits = false" not in draft_sender
+    assert "if (input.value === nextTranscript) hasPendingEdits = false;" in (
+        component_html
+    )
+    assert "hasPendingEdits = false;" in component_html.split(
+        "if (matchingTranscriptionResult) {", 1
+    )[1].split("\n        } else if", 1)[0]
     assert "document.activeElement !== input" not in component_html
     app_source = (Path(__file__).parents[1] / "streamlit_app.py").read_text()
     assert 'iframe[title="case_voice_capture"]' in app_source
